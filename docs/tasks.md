@@ -34,6 +34,21 @@ No tasks awaiting review.
 
 ## DONE
 
+### DATA-020 Isolate transient official API errors in pit-collector daemon
+
+- Owner: codex
+- Status: DONE
+- Result: wrapped `serve_pit_collector` daemon loop with transient exception
+  handling (`OSError`, `RuntimeError`, `TypeError`, `ValueError`), structured
+  JSON stderr error logging, Alertmanager failure reporting, and a 300s retry
+  backoff capped by `seconds_until_next_run`; preserved fail-fast re-raise for
+  `once=True` single-run mode
+- Checks: full unittest 478 tests; scoped Ruff, whitespace
+- Risks: transient API network failures will wait for retry backoff instead of
+  crashing the container; upstream outages will be alerted to Alertmanager
+  without generating tight Docker crash restart loops
+- 기록 시각: 2026-09-07 09:07 KST
+
 ### STRAT-030 Collect forward setup parameter shadows
 
 - Owner: codex

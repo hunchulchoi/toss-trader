@@ -561,6 +561,13 @@ def _serve_pit_collector(settings: Settings, args: argparse.Namespace) -> int:
             alert_name="TossTraderKisFlowFailure",
             summary="Toss Trader KIS 수급 수집 실패",
         )
+        collection_reporter = AlertmanagerReporter(
+            url=os.environ.get(
+                "ALERTMANAGER_API_URL", "http://alertmanager:9093/api/v2/alerts"
+            ),
+            alert_name="TossTraderPitCollectionFailure",
+            summary="Toss Trader PIT 수집 실패",
+        )
         serve_pit_collector(
             lambda now: run_pit_collection(
                 collector,
@@ -578,6 +585,14 @@ def _serve_pit_collector(settings: Settings, args: argparse.Namespace) -> int:
                     "stage": "kis-flow",
                     "analysis": "KIS 수급 수집 실패\n"
                     + "\n".join(result.flow_failures[:5]),
+                }
+            ),
+            report_exception=lambda error: collection_reporter.report(
+                {
+                    "ok": False,
+                    "severity": "critical",
+                    "stage": "pit-collection",
+                    "analysis": f"PIT 수집 실행 실패: {error}",
                 }
             ),
         )

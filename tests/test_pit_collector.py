@@ -225,6 +225,101 @@ class PitCollectorTest(unittest.TestCase):
 
         self.assertEqual(reports, [result])
 
+    def test_serve_pit_collector_once_raises_on_exception(self) -> None:
+        def _failing_run(_: datetime) -> PitCollectionResult:
+            raise RuntimeError("official API network failure")
+
+        exception_reports: list[Exception] = []
+
+        with self.assertRaises(RuntimeError):
+            serve_pit_collector(
+                _failing_run,
+                once=True,
+                report_exception=exception_reports.append,
+            )
+
+        self.assertEqual(len(exception_reports), 1)
+        self.assertIn("official API network failure", str(exception_reports[0]))
+
+    def test_serve_pit_collector_daemon_retries_with_backoff_on_transient_error(
+        self,
+    ) -> None:
+        calls = 0
+        success_result = PitCollectionResult(
+            started_at="2026-08-18T09:30:00+00:00",
+            universe_rows=10,
+            event_rows=2,
+            future_sessions=(),
+        )
+        sleeps: list[float] = []
+        exception_reports: list[Exception] = []
+
+        def _run_with_retry(_: datetime) -> PitCollectionResult:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("official API HTTP 504")
+            return success_result
+
+        def _custom_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 2:
+                raise StopIteration
+
+        with self.assertRaises(StopIteration):
+            serve_pit_collector(
+                _run_with_retry,
+                once=False,
+                report_exception=exception_reports.append,
+                error_retry_delay=120.0,
+                sleep_fn=_custom_sleep,
+            )
+
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(exception_reports), 1)
+        self.assertIn("official API HTTP 504", str(exception_reports[0]))
+        self.assertEqual(sleeps[0], 120.0)
+        self.assertGreater(sleeps[1], 120.0)
+
+    def test_serve_pit_collector_daemon_ignores_report_exception_runtime_error(
+        self,
+    ) -> None:
+        calls = 0
+        success_result = PitCollectionResult(
+            started_at="2026-08-18T09:30:00+00:00",
+            universe_rows=10,
+            event_rows=2,
+            future_sessions=(),
+        )
+        sleeps: list[float] = []
+
+        def _run_with_retry(_: datetime) -> PitCollectionResult:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError("network unreachable")
+            return success_result
+
+        def _failing_reporter(_: Exception) -> None:
+            raise RuntimeError("Alertmanager unreachable")
+
+        def _custom_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 2:
+                raise StopIteration
+
+        with self.assertRaises(StopIteration):
+            serve_pit_collector(
+                _run_with_retry,
+                once=False,
+                report_exception=_failing_reporter,
+                error_retry_delay=60.0,
+                sleep_fn=_custom_sleep,
+            )
+
+        self.assertEqual(calls, 2)
+        self.assertEqual(sleeps[0], 60.0)
+
 
 if __name__ == "__main__":
     unittest.main()

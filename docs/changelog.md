@@ -5,6 +5,19 @@
 쓴다. 배포 시각이 다르면 실제 배포 시각을 별도로 쓴다.
 매매 권고 아님.
 
+## 2026-09-07
+
+### pit-collector 데몬 외부 API 일시 장애 격리 및 재시도 백오프
+
+- `serve_pit_collector` 데몬 루프에서 외부 API 네트워크 실패/HTTP 5xx 등
+  일시적 오류(`OSError`, `RuntimeError`, `TypeError`, `ValueError`) 발생 시
+  프로세스가 크래시되어 Docker 재시작 루프에 빠지는 문제를 수정했다
+- 데몬 모드(`once=False`)에서는 에러 로깅, stderr JSON 출력, Alertmanager
+  경보 전송 후 300초(다음 실행 예정 시각까지 남은 시간으로 상한 제한) 재시도
+  백오프를 수행하도록 보강했다. 단일 실행(`once=True`)은 기존대로 fail-fast re-raise를
+  유지한다
+- 기록 시각: 2026-09-07 09:07 KST
+
 ## 2026-08-27
 
 ### setup-v2 가격 파라미터 forward shadow

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -139,15 +140,42 @@ def serve_pit_collector(
     *,
     once: bool = False,
     report_failure: Callable[[PitCollectionResult], None] | None = None,
+    report_exception: Callable[[Exception], None] | None = None,
+    error_retry_delay: float = 300.0,
+    sleep_fn: Callable[[float], None] = sleep,
 ) -> None:
     while True:
-        result = run_once(datetime.now(UTC))
-        print(json.dumps(asdict(result), ensure_ascii=False), flush=True)
-        if result.flow_failures and report_failure is not None:
-            try:
-                report_failure(result)
-            except RuntimeError:
-                logger.exception("KIS flow failure alert could not be sent")
-        if once:
-            return
-        sleep(seconds_until_next_run(datetime.now(UTC)))
+        try:
+            result = run_once(datetime.now(UTC))
+            print(json.dumps(asdict(result), ensure_ascii=False), flush=True)
+            if result.flow_failures and report_failure is not None:
+                try:
+                    report_failure(result)
+                except RuntimeError:
+                    logger.exception("KIS flow failure alert could not be sent")
+            if once:
+                return
+            sleep_fn(seconds_until_next_run(datetime.now(UTC)))
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            logger.exception("PIT collector run failed")
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": str(error),
+                        "stage": "pit-collection",
+                    },
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+                flush=True,
+            )
+            if report_exception is not None:
+                try:
+                    report_exception(error)
+                except RuntimeError:
+                    logger.exception("PIT collection exception alert could not be sent")
+            if once:
+                raise
+            delay = min(error_retry_delay, seconds_until_next_run(datetime.now(UTC)))
+            sleep_fn(max(1.0, delay))
