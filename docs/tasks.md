@@ -48,6 +48,10 @@ No tasks awaiting review.
   crashing the container; upstream outages will be alerted to Alertmanager
   without generating tight Docker crash restart loops
 - 기록 시각: 2026-09-07 09:07 KST
+- Deployment: Infisical prod `--no-deps` rebuild/recreate at 2026-09-08 08:30 KST;
+  healthy, restart 0, `TRADING_ENABLED=false`, startup collection 25,865 universe
+  rows and 50 events succeeded
+- 기록 시각: 2026-09-08 08:31 KST
 
 ### STRAT-030 Collect forward setup parameter shadows
 

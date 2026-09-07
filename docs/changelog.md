@@ -17,6 +17,10 @@
   백오프를 수행하도록 보강했다. 단일 실행(`once=True`)은 기존대로 fail-fast re-raise를
   유지한다
 - 기록 시각: 2026-09-07 09:07 KST
+- 배포 시각: 2026-09-08 08:30 KST. Infisical prod 주입 후 `--no-deps`로
+  `pit-collector`만 재빌드·재생성. restart 0, `TRADING_ENABLED=false`,
+  기동 즉시 수집(유니버스 25,865행, 이벤트 50행) 정상 완료 확인
+- 기록 시각: 2026-09-08 08:31 KST
 
 ## 2026-08-27
 
