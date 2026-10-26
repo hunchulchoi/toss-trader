@@ -81,6 +81,8 @@ services:
       start_period: 10s
 
   automation:
+    image: runtime-security/toss-trader-automation-1:20261026
+    pull_policy: never
     build: .
     command: ["serve-automation"]
     restart: unless-stopped
@@ -150,6 +152,8 @@ services:
       start_period: 10s
 
   pit-collector:
+    image: runtime-security/toss-trader-pit-collector-1:20261026
+    pull_policy: never
     build: .
     command: ["serve-pit-collector"]
     restart: unless-stopped
@@ -183,7 +187,8 @@ services:
 
   paper-mcp:
     build: .
-    image: toss-trader-paper-mcp:local
+    image: runtime-security/toss-trader-paper-mcp-1:20261026
+    pull_policy: never
     command: ["serve-paper-mcp"]
     restart: unless-stopped
     environment:
@@ -269,7 +274,8 @@ services:
       context: ./automation/hermes-analysis
       args:
         HERMES_BASE_IMAGE: ${HERMES_BASE_IMAGE:-hermes-agent-honcho:local}
-    image: toss-trader-hermes-analysis:local
+    image: runtime-security/toss-trader-hermes-analysis-1:20261026
+    pull_policy: never
     command: ["/opt/hermes-analysis/start.sh"]
     restart: unless-stopped
     environment:
