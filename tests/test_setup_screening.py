@@ -431,7 +431,7 @@ class SetupScreeningTest(unittest.TestCase):
         self.assertIsNotNone(result.flow_summary)
 
     def test_requires_bullish_confirmation_for_oversold_reversal(self) -> None:
-        closes = [200] * 185 + list(range(199, 185, -1)) + [190]
+        closes = [120] * 100 + [200] * 85 + list(range(199, 185, -1)) + [190]
         opens = [*closes[:-1], 185]
         confirmed = candles(closes, opens=opens)
         previous = confirmed[-2]
@@ -704,10 +704,10 @@ class PositionSizingTest(unittest.TestCase):
             "current_cluster_heat": Decimal(0),
         }
         structural = position_size_reference(**common, atr=Decimal(100))
-        atr_limited = position_size_reference(**common, atr=Decimal(600))
+        atr_limited = position_size_reference(**common, atr=Decimal(400))
 
         self.assertEqual(structural.effective_stop_distance, Decimal(400))
-        self.assertEqual(atr_limited.effective_stop_distance, Decimal(600))
+        self.assertEqual(atr_limited.effective_stop_distance, Decimal("720.0"))
         self.assertLess(atr_limited.quantity, structural.quantity)
 
     def test_order_cap_and_zero_share_are_enforced(self) -> None:

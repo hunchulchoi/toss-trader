@@ -71,7 +71,7 @@ HERMES_EXPERIMENTAL_SIZING_POLICY = PositionSizingPolicy(
     per_trade_risk_rate=Decimal("0.03"),
     max_open_heat_rate=Decimal("0.12"),
     max_cluster_heat_rate=Decimal("0.06"),
-    atr_stop_multiple=Decimal("1.0"),
+    atr_stop_multiple=Decimal("1.8"),
 )
 
 
@@ -1246,6 +1246,9 @@ class PaperCycleRunner:
             return None, "setup-v2:blocked:legacy-position-unmanaged", None
         if self._trading.unplanned_position_symbols():
             return None, "setup-v2:blocked:legacy-portfolio", None
+        regime_fn = getattr(self._v2_strategy, "market_regime_risk_on", None)
+        if callable(regime_fn) and not regime_fn(now=now):
+            return None, "setup-v2:violation:market-regime-off", None
         if candidate is None:
             return None, "setup-v2:missing:daily-candidate", None
         arm_candidate_input = candidate

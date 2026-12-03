@@ -312,7 +312,7 @@ def create_hermes_trade_advisor(
         system_prompt=HERMES_TRADE_PROMPT,
         json_mode=True,
         timeout_seconds=90,
-        max_tokens=512,
+        max_tokens=1536,
         hermes_api_key=api_key,
         hermes_base_url=base_url,
     )
@@ -367,7 +367,7 @@ def review_momentum_shadow_once(
         system_prompt=HERMES_MOMENTUM_SHADOW_PROMPT,
         json_mode=True,
         timeout_seconds=90,
-        max_tokens=768,
+        max_tokens=1536,
         hermes_api_key=api_key,
         hermes_base_url=base_url,
     )
@@ -425,13 +425,24 @@ def parse_hermes_trade_advice(
     return _parse_advice(content, signal_reason=signal_reason)
 
 
-def _parse_advice(
-    content: str, *, signal_reason: str
-) -> tuple[TradeAdvice, tuple[str, ...]]:
+def _extract_json_object(content: str) -> str:
     normalized = content.strip()
     if normalized.startswith("```"):
         lines = normalized.splitlines()
-        normalized = "\n".join(lines[1:-1]).strip()
+        normalized = "\n".join(lines[1:-1] if lines[-1].strip() == "```" else lines[1:]).strip()
+    if normalized.startswith("{") and normalized.endswith("}"):
+        return normalized
+    start = normalized.find("{")
+    end = normalized.rfind("}")
+    if start != -1 and end > start:
+        return normalized[start : end + 1]
+    return normalized
+
+
+def _parse_advice(
+    content: str, *, signal_reason: str
+) -> tuple[TradeAdvice, tuple[str, ...]]:
+    normalized = _extract_json_object(content)
     try:
         value: Any = json.loads(normalized)
     except json.JSONDecodeError as error:

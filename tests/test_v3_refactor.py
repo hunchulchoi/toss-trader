@@ -201,22 +201,22 @@ class V3SmartExitAndDynamicHeatTest(unittest.TestCase):
         )
         self.assertEqual(plan.current_open_heat, Decimal(2600))
 
-        # Reach +1.0R (10500) -> breakeven stop = 10030, open heat = 0!
-        bars_1r = [
+        # Reach +1.5R (10750) -> breakeven stop = 10030, open heat = 0!
+        bars_1_5r = [
             _minute_candle(
                 datetime(2026, 11, 2, 9, 5, tzinfo=SEOUL),
-                open_p="10400",
-                high_p="10550",
-                low_p="10350",
-                close_p="10500",
+                open_p="10600",
+                high_p="10800",
+                low_p="10550",
+                close_p="10750",
             )
         ]
-        at_1r = ratchet_position_plan(plan, bars=bars_1r)
-        self.assertEqual(at_1r.high_water_mark, Decimal(10550))
-        self.assertEqual(at_1r.trailing_stop_price, Decimal("10030.000"))
-        self.assertEqual(at_1r.current_open_heat, Decimal(0))
+        at_be = ratchet_position_plan(plan, bars=bars_1_5r)
+        self.assertEqual(at_be.high_water_mark, Decimal(10800))
+        self.assertEqual(at_be.trailing_stop_price, Decimal("10030.000"))
+        self.assertEqual(at_be.current_open_heat, Decimal(0))
 
-        # Reach +2.0R (11000) -> trailing stop rises to 11000 - max(360, 330) = 10640
+        # Reach +2.0R (11000) -> trailing stop = 11000 - max(2.0*300, 6%*11000=660) = 10340
         bars_2r = [
             _minute_candle(
                 datetime(2026, 11, 3, 9, 5, tzinfo=SEOUL),
@@ -226,9 +226,9 @@ class V3SmartExitAndDynamicHeatTest(unittest.TestCase):
                 close_p="10950",
             )
         ]
-        at_2r = ratchet_position_plan(at_1r, bars=bars_2r)
+        at_2r = ratchet_position_plan(at_be, bars=bars_2r)
         self.assertEqual(at_2r.high_water_mark, Decimal(11000))
-        self.assertEqual(at_2r.trailing_stop_price, Decimal("10640.0"))
+        self.assertEqual(at_2r.trailing_stop_price, Decimal("10340.00"))
         self.assertEqual(at_2r.current_open_heat, Decimal(0))
 
         # Pullback never lowers HWM or trailing stop
@@ -278,13 +278,13 @@ class V3SmartExitAndDynamicHeatTest(unittest.TestCase):
             entry_price=Decimal(10000),
             stop_price=Decimal(9500),
         )
-        self.assertEqual(target, Decimal("11250.0"))
+        self.assertEqual(target, Decimal("11750.0"))
         self.assertEqual(max_hold, 20)
         self.assertTrue(
-            target_touched(bar_high=Decimal(11250), target_price=target)
+            target_touched(bar_high=Decimal(11750), target_price=target)
         )
         self.assertFalse(
-            target_touched(bar_high=Decimal(11200), target_price=target)
+            target_touched(bar_high=Decimal(11700), target_price=target)
         )
 
         ledger = PaperLedger(":memory:", portfolio_id="rule")
@@ -432,13 +432,13 @@ class V3BreakoutAndSizingTest(unittest.TestCase):
         self.assertIn(SetupType.BREAKOUT, evidence.setups)
 
     def test_smart_one_lot_guard_allows_bluechip_within_tolerance(self) -> None:
-        # 1M equity, 1.5% risk = 15,000; 1 share risk ~18,000 <= 1.5 * 15,000 (22,500)
+        # 1M equity, 1.5% risk = 15,000; 1.8*ATR=18,000 <= 1.5 * 15,000 (22,500)
         sizing = position_size_reference(
             symbol="068270",
             equity=Decimal(1_000_000),
             reference_price=Decimal(200_000),
             stop_price=Decimal(182_000),
-            atr=Decimal(15_000),
+            atr=Decimal(10_000),
             available_cash=Decimal(1_000_000),
             current_open_heat=Decimal(0),
             current_cluster_heat=Decimal(0),
@@ -526,7 +526,8 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
 
     def test_parse_advice_extracts_conviction_and_clamps_multiplier(self) -> None:
         advice, _ = parse_hermes_trade_advice(
-            json.dumps(
+            "분석 결과입니다:\n"
+            + json.dumps(
                 {
                     "approved": True,
                     "conviction": "high",
@@ -535,12 +536,47 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
                     "vetoCodes": [],
                     "evidence": {},
                 }
-            ),
+            )
+            + "\n이상입니다.",
             signal_reason="hermes-experimental v2.3 references=strict-pass",
         )
         self.assertTrue(advice.approved)
         self.assertEqual(advice.conviction, "high")
         self.assertEqual(advice.size_multiplier, Decimal("1.5"))
+
+    def test_market_regime_risk_on_blocks_when_benchmark_below_ma20(self) -> None:
+        from toss_trader.v2_runtime import OfficialV2CycleStrategy
+
+        class StubRepo:
+            def __init__(self, closes: list[int]) -> None:
+                base = date(2026, 10, 1)
+                self._bars = [
+                    _daily_candle(
+                        base + timedelta(days=i),
+                        open_p=c,
+                        high_p=c,
+                        low_p=c,
+                        close_p=c,
+                        symbol="069500",
+                    )
+                    for i, c in enumerate(closes)
+                ]
+
+            def latest_candles(self, symbol: str, interval: str, *, limit: int):
+                del interval, limit
+                return self._bars if symbol == "069500" else []
+
+        now = datetime(2026, 12, 3, 9, 5, tzinfo=SEOUL)
+        bear = OfficialV2CycleStrategy(
+            StubRepo([100] * 19 + [90]),  # type: ignore[arg-type]
+            context_factory=lambda *a: None,  # type: ignore[arg-type,return-value]
+        )
+        bull = OfficialV2CycleStrategy(
+            StubRepo([100] * 19 + [105]),  # type: ignore[arg-type]
+            context_factory=lambda *a: None,  # type: ignore[arg-type,return-value]
+        )
+        self.assertFalse(bear.market_regime_risk_on(now=now))
+        self.assertTrue(bull.market_regime_risk_on(now=now))
 
     def test_market_review_sets_observed_at_and_daily_5m_baseline_at_open(self) -> None:
         from toss_trader.v2_engine import ArmedTradePlan

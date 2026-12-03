@@ -29,10 +29,10 @@ ADVERSE_SLIPPAGE = SlippageAssumption(
 )
 ATR_PERIOD = 14
 BREAKEVEN_BUFFER = Decimal("1.003")
-BREAKEVEN_TRIGGER_R = Decimal("1.0")
-TRAILING_TRIGGER_R = Decimal("1.5")
-TRAILING_ATR_MULTIPLE = Decimal("1.2")
-TRAILING_MIN_PCT = Decimal("0.03")
+BREAKEVEN_TRIGGER_R = Decimal("1.5")
+TRAILING_TRIGGER_R = Decimal("2.0")
+TRAILING_ATR_MULTIPLE = Decimal("2.0")
+TRAILING_MIN_PCT = Decimal("0.06")
 DEFAULT_LEGACY_OVERSOLD_MAX_HOLD = 15
 # Toss labels minute candles by their completion time. The 09:00-09:01 bar is
 # therefore timestamped 09:01, not at the regular-session open.
@@ -211,14 +211,12 @@ def default_exit_targets(
     if risk <= 0:
         raise ValueError("entry_price must exceed stop_price")
     names = {str(item) for item in setups}
-    if "breakout" in names:
-        r_multiple, max_hold = Decimal("2.5"), 20
-    elif str(SetupType.PULLBACK) in names:
-        r_multiple, max_hold = Decimal("2.0"), 20
+    if "breakout" in names or str(SetupType.PULLBACK) in names:
+        r_multiple, max_hold = Decimal("3.5"), 20
     elif str(SetupType.OVERSOLD_REVERSAL) in names:
-        r_multiple, max_hold = Decimal("1.8"), 12
+        r_multiple, max_hold = Decimal("2.5"), 12
     else:
-        r_multiple, max_hold = Decimal("2.0"), 15
+        r_multiple, max_hold = Decimal("3.0"), 15
     return entry_price + risk * r_multiple, max_hold
 
 

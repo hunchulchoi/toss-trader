@@ -98,6 +98,20 @@ class OfficialV2CycleStrategy:
             if opened_date < candle.timestamp.astimezone(SEOUL).date() < today
         )
 
+    def market_regime_risk_on(
+        self, *, now: datetime, benchmark_symbol: str = "069500"
+    ) -> bool:
+        """Return False when KOSPI benchmark D-1 close is below its 20-day MA.
+
+        If benchmark candles are unavailable (<20 bars), returns True so tests
+        or isolated symbol runs without benchmark history are unaffected.
+        """
+        bars = self.completed_daily_bars(benchmark_symbol, now=now, limit=20)
+        if len(bars) < 20:
+            return True
+        ma20 = sum((bar.close_price for bar in bars), start=Decimal(0)) / Decimal(20)
+        return bars[-1].close_price >= ma20
+
     def cluster_id(self, symbol: str) -> str:
         clusters = self._repository.symbol_clusters([symbol])
         cluster = clusters.get(symbol, "").strip()

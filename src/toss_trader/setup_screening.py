@@ -480,7 +480,7 @@ class PositionSizingPolicy:
     max_open_heat_rate: Decimal = Decimal("0.06")
     max_cluster_heat_rate: Decimal = Decimal("0.03")
     max_order_notional: Decimal = Decimal(700000)
-    atr_stop_multiple: Decimal = Decimal("1.0")
+    atr_stop_multiple: Decimal = Decimal("1.8")
     lot_size: Decimal = Decimal(1)
     min_lot_risk_tolerance: Decimal = Decimal("1.5")
 
@@ -665,9 +665,10 @@ def evaluate_price_setups(candles: list[Candle]) -> PriceSetupEvidence:
     if current > ma50 > ma200 and Decimal(0) <= distance <= Decimal("0.05"):
         setups.append(SetupType.PULLBACK)
     if (
-        rsi14 <= 40
+        rsi14 <= 35
         and candle.close_price > candle.open_price
-        and current > previous.close_price
+        and current > previous.high_price
+        and current > ma200
     ):
         setups.append(SetupType.OVERSOLD_REVERSAL)
     prior_20 = latest[-21:-1]
@@ -675,7 +676,7 @@ def evaluate_price_setups(candles: list[Candle]) -> PriceSetupEvidence:
     avg_vol_20 = _average([item.volume for item in prior_20])
     if (
         current > prior_20_high
-        and current > ma50
+        and current > ma50 > ma200
         and candle.close_price > candle.open_price
         and avg_vol_20 > 0
         and candle.volume >= avg_vol_20 * Decimal("1.3")
