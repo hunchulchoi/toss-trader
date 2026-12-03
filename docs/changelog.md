@@ -7,6 +7,12 @@
 
 ## 2026-12-03
 
+### Hermes 게이트웨이 요청의 무시되던 temperature 제거
+
+- `HermesAnalyzer`(`automation.py`)와 n8n `toss-trader-market-scan`의 hermes-analysis 요청에서 `temperature: 0.1`을 제거했다. Hermes 게이트웨이 `chat/completions`는 요청 temperature를 읽지 않고 Anthropic 어댑터도 5.x 모델에서 제거하므로 동작 변화는 없다. 단위 테스트 495건 통과(커밋 `6c34887`, `ddeab29`)
+- 배포 시각: 2026-12-03 18:01 KST n8n `toss-trader-market-scan` 임포트·게시 후 `n8n` 재시작. 재시작 전 운영본과 저장소 JSON은 temperature 외 nodes·connections·settings 동일 확인, 재시작 후 healthz 정상 및 market-scan·intraday-paper·daily-paper-hermes·risk-manager·workflow-error 활성·게시 상태 확인. automation 컨테이너는 재빌드하지 않음
+- 기록 시각: 2026-12-03 18:02 KST
+
 ### v3 전면 리팩토링 — 스마트 청산·동적 히트·능동 진입·Anthropic/Gemini 직접 연동
 
 - **청산 엔진 & 동적 히트**: `V2PositionPlan`과 `paper_v2_position_plans`(SQLite/PostgreSQL)에 `target_price`, `trailing_stop_price`, `high_water_mark`, `atr14`, `max_hold_sessions`를 추가했다. `+1.0R` 도달 시 본절 스탑(`entry * 1.003`) 잠금 및 `current_open_heat=0` 해제, `+1.5R` 이상 고점 대비 `max(1.2×ATR, 3%)` 트레일링 스탑, 목표가 익절(`take-profit`), 최신 50일선 추세 이탈, 정체 포지션 시간 청산(`time-stop`)을 구현했다. 보호 청산 `SELL` 신호는 어드바이저 장애·거부 시에도 차단되지 않는다
