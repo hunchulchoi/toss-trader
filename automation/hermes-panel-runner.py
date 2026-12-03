@@ -28,8 +28,8 @@ GEMINI_API_BASE_URL = os.environ.get(
     "GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com"
 ).rstrip("/")
 ANTHROPIC_PANEL_MODEL = os.environ.get("ANTHROPIC_PANEL_MODEL", "claude-sonnet-5-5")
-GEMINI_PANEL_PRO_MODEL = os.environ.get("GEMINI_PANEL_PRO_MODEL", "gemini-2.5-pro")
-GEMINI_PANEL_FLASH_MODEL = os.environ.get("GEMINI_PANEL_FLASH_MODEL", "gemini-2.5-flash")
+GEMINI_PANEL_PRO_MODEL = os.environ.get("GEMINI_PANEL_PRO_MODEL", "gemini-4-neon")
+GEMINI_PANEL_FLASH_MODEL = os.environ.get("GEMINI_PANEL_FLASH_MODEL", "gemini-3.8-flash")
 
 ROLES = {
     "gpt": {

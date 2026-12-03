@@ -29,8 +29,8 @@ Status: accepted 2026-12-03
   `token-revoked`, and allow n8n intraday workflow to forward valid shared
   snapshots to Hermes even on Rule `partial_failure`.
 - Add direct stdlib `AnthropicAnalyzer` (`claude-sonnet-5-5` /
-  `claude-haiku-5-5`) and `GeminiAnalyzer` (`gemini-2.5-flash` /
-  `gemini-2.5-pro`) with automatic `MultiProviderAnalyzer` fallback using
+  `claude-haiku-5-5`) and `GeminiAnalyzer` (`gemini-3.8-flash` /
+  `gemini-4-neon`) with automatic `MultiProviderAnalyzer` fallback using
   Infisical `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`. Redesign
   `HermesTradeAdvisor` as an active portfolio manager returning conviction and
   `sizeMultiplier` (`0.5`–`1.5`) with accurate `observedAt` and D-1 5m liquidity
