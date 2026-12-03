@@ -22,6 +22,8 @@
 - **`gemini-decision-1` 장중 매매/모멘텀 1순위 라우팅**: `llm.py`에 Gemini Decisions API(`POST /v1beta/decisions`) 클라이언트 `GeminiDecisionClient`를 추가하고, `advisor.py`의 장중 매매 판단(`GeminiDecisionTradeAnalyzer`) 및 Hunter 리뷰(`GeminiDecisionMomentumAnalyzer`)에 1순위로 연결했다(`claude-sonnet-5-5` → `gemini-3.8-flash` → Hermes 게이트웨이 자동 폴백). 단위 테스트 495건 통과, `ruff check` 0건
 - 배포 시각: 2026-12-03 16:36 KST `toss-trader-automation-1` 재빌드·기동(`healthy`, `TRADING_ENABLED=false`, Anthropic/Gemini 키 주입 확인), 16:37 KST `hermes:/opt/data/scripts/toss-trader-daily-panel.py` 동기화(SHA-256 일치), 16:38 KST n8n `toss-trader-intraday-paper` 임포트 및 `toss-trader-intraday-paper`·`toss-trader-daily-paper-hermes` 게시·재시작(12-01 11:05 KST 비활성화 상태 해제 확인), 16:40 KST PostgreSQL v2 원장 비파괴 아카이브(`rule → rule-v2-20261203` 60체결/8플랜, `hermes → hermes-v2-20261203` 67체결/5플랜) 및 `paper_v2_position_plans` v3 컬럼 마이그레이션 완료. 2026-12-04 00:00 KST 기준 `rule`·`hermes` 모두 현금 1,000,000원·보유 0종목·오픈 플랜 0건 검증
 - 기록 시각: 2026-12-03 16:42 KST
+- 공용 `hermes` 패널 보강 (`2026-12-03 16:51 KST`): `/mnt/dgst/conf/hermes/docker-compose.hermes.yml`에 `GEMINI_API_KEY` 전달을 추가하고 `toss-trader`+`hermes` Infisical 중첩 주입으로 `hermes`만 재생성했으며, `/opt/data/.config/cursor/auth.json` 기존 파일 백업 후 활성 Cursor CLI 인증을 동기화했다. `hermes` 내부 4개 패널 좌석(`cursor-agent` `gpt-5.6-sol-high-fast`·`grok-4.7-high-fast`, Gemini `gemini-3.8-flash`, Anthropic `claude-opus-5-5`) 실호출 `OK` 및 `analysis-hermes.sh status` 정합성 확인
+- 기록 시각: 2026-12-03 16:54 KST
 
 ### Hermes 0.18.2 → 0.23.6 업그레이드
 
