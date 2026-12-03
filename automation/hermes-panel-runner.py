@@ -28,6 +28,7 @@ GEMINI_API_BASE_URL = os.environ.get(
     "GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com"
 ).rstrip("/")
 ANTHROPIC_PANEL_MODEL = os.environ.get("ANTHROPIC_PANEL_MODEL", "claude-sonnet-5-5")
+ANTHROPIC_JUDGE_MODEL = os.environ.get("ANTHROPIC_JUDGE_MODEL", "claude-opus-5-5")
 GEMINI_PANEL_PRO_MODEL = os.environ.get("GEMINI_PANEL_PRO_MODEL", "gemini-4-neon")
 GEMINI_PANEL_FLASH_MODEL = os.environ.get("GEMINI_PANEL_FLASH_MODEL", "gemini-3.8-flash")
 
@@ -491,7 +492,8 @@ def _hermes_call(
             independent,
             reviews,
             panel_id=panel_id,
-        )
+        ),
+        anthropic_model=ANTHROPIC_JUDGE_MODEL,
     )
 
 
@@ -557,15 +559,19 @@ def _hourly_call(context: dict[str, Any], *, panel_id: str) -> dict[str, Any]:
 
 
 def _hermes_prompt_call(
-    prompt: str, *, content_limit: int = 3800
+    prompt: str,
+    *,
+    content_limit: int = 3800,
+    anthropic_model: str | None = None,
 ) -> dict[str, Any]:
     anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    target_anthropic_model = anthropic_model or ANTHROPIC_PANEL_MODEL
     if len(anthropic_key) >= 16:
         try:
             opinion = _direct_anthropic_call(
                 api_key=anthropic_key,
-                model=ANTHROPIC_PANEL_MODEL,
+                model=target_anthropic_model,
                 prompt=prompt,
                 role="final judge",
                 content_limit=content_limit,
