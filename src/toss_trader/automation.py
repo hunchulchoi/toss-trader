@@ -1272,11 +1272,17 @@ class WorkflowTaskService:
         try:
             for opinion in opinions:
                 ledger.record_daily_panel_opinion(panel_id=panel_id, **opinion)
+            analysis_text = _append_daily_panel_footer(
+                str(judge["content"]),
+                panel_id=panel_id,
+                ledger=ledger,
+                now=self._clock(),
+            )
             report = self._daily_reporter.report(
                 {
                     "ok": True,
                     "cycle": {"exitCode": 0},
-                    "analysis": judge["content"],
+                    "analysis": analysis_text,
                 }
             )
             ledger.finish_daily_panel(
@@ -2954,3 +2960,162 @@ def _utc_iso(value: datetime) -> str:
     if value.tzinfo is None:
         raise ValueError("datetime must include timezone")
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+# Approximate USD per 1M tokens (input, output) for direct API cost estimation.
+_ESTIMATED_USD_PER_M_TOKENS: tuple[tuple[str, tuple[Decimal, Decimal]], ...] = (
+    ("claude-opus", (Decimal("15.0"), Decimal("75.0"))),
+    ("claude-sonnet", (Decimal("3.0"), Decimal("15.0"))),
+    ("claude-haiku", (Decimal("1.0"), Decimal("5.0"))),
+    ("gemini-4", (Decimal("2.5"), Decimal("15.0"))),
+    ("gemini-3.8-flash", (Decimal("0.3"), Decimal("1.2"))),
+    ("gemini-3", (Decimal("0.5"), Decimal("2.0"))),
+    ("gemini-2.5-pro", (Decimal("1.25"), Decimal("10.0"))),
+    ("gemini-2.5-flash", (Decimal("0.15"), Decimal("0.6"))),
+)
+
+
+def _estimate_usd_cost(
+    provider_model: str, *, prompt_tokens: int, completion_tokens: int
+) -> Decimal | None:
+    lower = provider_model.lower()
+    if lower.startswith("cursor-agent/"):
+        return None
+    for prefix, (in_rate, out_rate) in _ESTIMATED_USD_PER_M_TOKENS:
+        if prefix in lower:
+            return (
+                Decimal(prompt_tokens) * in_rate
+                + Decimal(completion_tokens) * out_rate
+            ) / Decimal(1_000_000)
+    return None
+
+
+def _format_daily_briefing_footer(
+    *,
+    usage: dict[str, object] | None,
+    context: dict[str, object] | None,
+) -> str:
+    sections: list[str] = []
+
+    if isinstance(usage, dict):
+        total_tok = _non_negative_int(usage.get("totalTokens"))
+        prompt_tok = _non_negative_int(usage.get("promptTokens"))
+        comp_tok = _non_negative_int(usage.get("completionTokens"))
+        if total_tok > 0:
+            lines = [
+                "[오늘 토큰 사용량]",
+                f"총 {total_tok:,} tok (입력 {prompt_tok:,} / 출력 {comp_tok:,})",
+            ]
+            est_total_usd = Decimal(0)
+            has_est_usd = False
+            panel_models = usage.get("panelModels")
+            if isinstance(panel_models, dict):
+                for key, raw in sorted(
+                    panel_models.items(),
+                    key=lambda item: -_non_negative_int(
+                        item[1].get("totalTokens")
+                        if isinstance(item[1], dict)
+                        else 0
+                    ),
+                ):
+                    if not isinstance(raw, dict):
+                        continue
+                    t = _non_negative_int(raw.get("totalTokens"))
+                    p = _non_negative_int(raw.get("promptTokens"))
+                    c = _non_negative_int(raw.get("completionTokens"))
+                    calls = _non_negative_int(raw.get("calls"))
+                    cost = _estimate_usd_cost(
+                        str(key), prompt_tokens=p, completion_tokens=c
+                    )
+                    if cost is not None:
+                        est_total_usd += cost
+                        has_est_usd = True
+                        tag = f"~${cost:.4f}"
+                    elif str(key).startswith("cursor-agent/"):
+                        tag = "Cursor CLI"
+                    else:
+                        tag = "API"
+                    lines.append(f"- 패널 {key}: {t:,} tok ({calls}회, {tag})")
+            run_logs = usage.get("automationRuns")
+            if isinstance(run_logs, dict):
+                for run_type, raw in sorted(
+                    run_logs.items(),
+                    key=lambda item: -_non_negative_int(
+                        item[1].get("totalTokens")
+                        if isinstance(item[1], dict)
+                        else 0
+                    ),
+                ):
+                    if not isinstance(raw, dict):
+                        continue
+                    t = _non_negative_int(raw.get("totalTokens"))
+                    calls = _non_negative_int(raw.get("calls"))
+                    lines.append(f"- {run_type}: {t:,} tok ({calls}회)")
+            if has_est_usd:
+                lines.append(f"- 직결 API 추정 비용: ~${est_total_usd:.4f}")
+            sections.append("\n".join(lines))
+
+    if isinstance(context, dict):
+        accounting = context.get("sessionAccountingV1")
+        portfolios = (
+            accounting.get("portfolios")
+            if isinstance(accounting, dict)
+            else None
+        )
+        if isinstance(portfolios, dict):
+            bal_lines = ["[모의 계좌 잔액]"]
+            for pid, label in (("rule", "Rule"), ("hermes", "Hermes")):
+                entry = portfolios.get(pid)
+                if not isinstance(entry, dict):
+                    continue
+                cash = _grouped_number(entry.get("cash"))
+                equity = _grouped_number(entry.get("equity"))
+                open_cnt = _non_negative_int(entry.get("openPositionCount"))
+                bal_lines.append(
+                    f"- {label}: 총자산 {equity}원 / 현금 {cash}원 (보유 {open_cnt}종목)"
+                )
+            if len(bal_lines) > 1:
+                sections.append("\n".join(bal_lines))
+
+    return "\n\n".join(sections)
+
+
+def _append_daily_panel_footer(
+    content: str,
+    *,
+    panel_id: str,
+    ledger: PaperLedgerStore,
+    now: datetime,
+) -> str:
+    seoul_today = now.astimezone(ZoneInfo("Asia/Seoul")).date()
+    usage: dict[str, object] | None = None
+    context: dict[str, object] | None = None
+    ctx_fn = getattr(ledger, "daily_panel_context", None)
+    if callable(ctx_fn):
+        try:
+            raw_ctx = ctx_fn(panel_id)
+            if isinstance(raw_ctx, dict):
+                context = raw_ctx
+        except Exception:  # noqa: BLE001
+            logger.warning("daily panel context unavailable for footer")
+    briefing = context.get("briefing") if isinstance(context, dict) else None
+    kind = briefing.get("kind") if isinstance(briefing, dict) else "close"
+    if kind != "close":
+        return content
+    usage_fn = getattr(ledger, "daily_token_usage", None)
+    if callable(usage_fn):
+        try:
+            raw_usage = usage_fn(business_date=seoul_today)
+            if isinstance(raw_usage, dict):
+                usage = raw_usage
+        except Exception:  # noqa: BLE001 - never break closing report on footer
+            logger.warning("daily token usage summary unavailable")
+    footer = _format_daily_briefing_footer(usage=usage, context=context)
+    if not footer:
+        return content
+    max_total = 3950
+    separator = "\n\n"
+    if len(content) + len(separator) + len(footer) <= max_total:
+        return f"{content}{separator}{footer}"
+    budget = max(200, max_total - len(separator) - len(footer) - 1)
+    return f"{content[:budget]}…{separator}{footer}"

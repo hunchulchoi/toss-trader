@@ -578,6 +578,86 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
         self.assertFalse(bear.market_regime_risk_on(now=now))
         self.assertTrue(bull.market_regime_risk_on(now=now))
 
+    def test_daily_token_usage_and_closing_briefing_footer(self) -> None:
+        from toss_trader.automation import _append_daily_panel_footer
+
+        ledger = PaperLedger(":memory:", portfolio_id="rule")
+        now = datetime(2026, 12, 3, 15, 45, tzinfo=SEOUL)
+        ledger.enqueue_daily_panel(
+            panel_id="panel-1",
+            execution_id="exec-1",
+            context={
+                "briefing": {"kind": "close"},
+                "sessionAccountingV1": {
+                    "portfolios": {
+                        "rule": {
+                            "cash": "831200",
+                            "equity": "979126",
+                            "openPositionCount": 8,
+                        },
+                        "hermes": {
+                            "cash": "642100",
+                            "equity": "905757",
+                            "openPositionCount": 5,
+                        },
+                    }
+                },
+            },
+            queued_at=now,
+        )
+        ledger.record_daily_panel_opinion(
+            panel_id="panel-1",
+            stage="independent:gpt",
+            role="quant analyst",
+            provider="cursor-agent",
+            model="gpt-5.6-sol-high-fast",
+            content="quant ok",
+            started_at=now,
+            finished_at=now,
+            prompt_tokens=8000,
+            completion_tokens=1000,
+            total_tokens=9000,
+        )
+        ledger.record_daily_panel_opinion(
+            panel_id="panel-1",
+            stage="judge:hermes",
+            role="final judge",
+            provider="anthropic",
+            model="claude-opus-5-5",
+            content="[오늘 결론] 요약",
+            started_at=now,
+            finished_at=now,
+            prompt_tokens=10000,
+            completion_tokens=2000,
+            total_tokens=12000,
+        )
+        ledger.record_automation_run(
+            run_type="hermes_trade",
+            status="succeeded",
+            stage="decision",
+            started_at=now,
+            finished_at=now,
+            prompt_tokens=4000,
+            completion_tokens=500,
+            total_tokens=4500,
+        )
+
+        text = _append_daily_panel_footer(
+            "[오늘 결론] 요약",
+            panel_id="panel-1",
+            ledger=ledger,
+            now=now,
+        )
+        self.assertIn("[오늘 토큰 사용량]", text)
+        self.assertIn("총 25,500 tok", text)
+        self.assertIn("cursor-agent/gpt-5.6-sol-high-fast: 9,000 tok (1회, Cursor CLI)", text)
+        self.assertIn("anthropic/claude-opus-5-5: 12,000 tok (1회, ~$0.3000)", text)
+        self.assertIn("hermes_trade: 4,500 tok (1회)", text)
+        self.assertIn("[모의 계좌 잔액]", text)
+        self.assertIn("Rule: 총자산 979,126원 / 현금 831,200원 (보유 8종목)", text)
+        self.assertIn("Hermes: 총자산 905,757원 / 현금 642,100원 (보유 5종목)", text)
+        ledger.close()
+
     def test_market_review_sets_observed_at_and_daily_5m_baseline_at_open(self) -> None:
         from toss_trader.v2_engine import ArmedTradePlan
 

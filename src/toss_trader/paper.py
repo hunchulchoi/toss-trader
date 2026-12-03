@@ -183,6 +183,10 @@ class PaperLedgerStore(Protocol):
         limit: int = 4,
     ) -> list[dict[str, object]]: ...
 
+    def daily_panel_context(self, panel_id: str) -> dict[str, object] | None: ...
+
+    def daily_token_usage(self, *, business_date: date) -> dict[str, object]: ...
+
     def daily_buy_count(self, day: date) -> int: ...
 
     def position_notional(
@@ -819,6 +823,39 @@ class PaperLedger:
             business_date=business_date,
             before=before,
             limit=limit,
+        )
+
+    def daily_panel_context(self, panel_id: str) -> dict[str, object] | None:
+        row = self._connection.execute(
+            "SELECT context FROM daily_analysis_panels WHERE panel_id = ?",
+            (panel_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        raw = row[0]
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        return dict(parsed) if isinstance(parsed, Mapping) else None
+
+    def daily_token_usage(self, *, business_date: date) -> dict[str, object]:
+        opinion_rows = self._connection.execute(
+            """
+            SELECT provider, model, prompt_tokens, completion_tokens,
+                   total_tokens, started_at
+            FROM daily_analysis_opinions
+            """
+        ).fetchall()
+        run_rows = self._connection.execute(
+            """
+            SELECT run_type, prompt_tokens, completion_tokens,
+                   total_tokens, started_at
+            FROM automation_run_logs
+            WHERE total_tokens > 0 OR prompt_tokens > 0 OR completion_tokens > 0
+            """
+        ).fetchall()
+        return _summarize_daily_token_usage(
+            business_date=business_date,
+            opinion_rows=opinion_rows,
+            run_rows=run_rows,
         )
 
     def daily_buy_count(self, day: date) -> int:
@@ -1769,6 +1806,55 @@ class PostgresPaperLedger:
             limit=limit,
         )
 
+    def daily_panel_context(self, panel_id: str) -> dict[str, object] | None:
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT context FROM daily_analysis_panels WHERE panel_id = %s",
+                (panel_id,),
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        raw = row[0]
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        return dict(parsed) if isinstance(parsed, Mapping) else None
+
+    def daily_token_usage(self, *, business_date: date) -> dict[str, object]:
+        from zoneinfo import ZoneInfo
+
+        seoul = ZoneInfo("Asia/Seoul")
+        day_start = datetime(
+            business_date.year, business_date.month, business_date.day, tzinfo=seoul
+        )
+        day_end = day_start.replace(hour=23, minute=59, second=59, microsecond=999999)
+        with self._connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT provider, model, prompt_tokens, completion_tokens,
+                       total_tokens, started_at
+                FROM daily_analysis_opinions
+                WHERE started_at >= %s AND started_at <= %s
+                """,
+                (day_start, day_end),
+            )
+            opinion_rows = cursor.fetchall()
+            cursor.execute(
+                """
+                SELECT run_type, prompt_tokens, completion_tokens,
+                       total_tokens, started_at
+                FROM automation_run_logs
+                WHERE started_at >= %s AND started_at <= %s
+                  AND (total_tokens > 0 OR prompt_tokens > 0 OR completion_tokens > 0)
+                """,
+                (day_start, day_end),
+            )
+            run_rows = cursor.fetchall()
+        return _summarize_daily_token_usage(
+            business_date=business_date,
+            opinion_rows=opinion_rows,
+            run_rows=run_rows,
+        )
+
     def daily_buy_count(self, day: date) -> int:
         with self._connection.cursor() as cursor:
             cursor.execute(
@@ -2631,3 +2717,79 @@ def _v2_plan_from_row(row: Sequence[object]) -> V2PositionPlan:
 
 def _serialized_datetime(value: object) -> str:
     return value.isoformat() if isinstance(value, datetime) else str(value)
+
+
+def _summarize_daily_token_usage(
+    *,
+    business_date: date,
+    opinion_rows: Sequence[Sequence[object]],
+    run_rows: Sequence[Sequence[object]],
+) -> dict[str, object]:
+    from zoneinfo import ZoneInfo
+
+    seoul = ZoneInfo("Asia/Seoul")
+    by_model: dict[str, dict[str, int]] = {}
+    by_run_type: dict[str, dict[str, int]] = {}
+    total_prompt = 0
+    total_completion = 0
+    total_tokens = 0
+
+    for row in opinion_rows:
+        started_raw = row[5]
+        started = (
+            started_raw
+            if isinstance(started_raw, datetime)
+            else datetime.fromisoformat(str(started_raw))
+        )
+        if started.astimezone(seoul).date() != business_date:
+            continue
+        provider = str(row[0] or "unknown")
+        model = str(row[1] or "unknown")
+        key = f"{provider}/{model}"
+        p_tok = int(row[2] or 0)
+        c_tok = int(row[3] or 0)
+        t_tok = max(int(row[4] or 0), p_tok + c_tok)
+        bucket = by_model.setdefault(
+            key, {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0, "calls": 0}
+        )
+        bucket["promptTokens"] += p_tok
+        bucket["completionTokens"] += c_tok
+        bucket["totalTokens"] += t_tok
+        bucket["calls"] += 1
+        total_prompt += p_tok
+        total_completion += c_tok
+        total_tokens += t_tok
+
+    for row in run_rows:
+        started_raw = row[4]
+        started = (
+            started_raw
+            if isinstance(started_raw, datetime)
+            else datetime.fromisoformat(str(started_raw))
+        )
+        if started.astimezone(seoul).date() != business_date:
+            continue
+        run_type = str(row[0] or "unknown")
+        p_tok = int(row[1] or 0)
+        c_tok = int(row[2] or 0)
+        t_tok = max(int(row[3] or 0), p_tok + c_tok)
+        bucket = by_run_type.setdefault(
+            run_type,
+            {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0, "calls": 0},
+        )
+        bucket["promptTokens"] += p_tok
+        bucket["completionTokens"] += c_tok
+        bucket["totalTokens"] += t_tok
+        bucket["calls"] += 1
+        total_prompt += p_tok
+        total_completion += c_tok
+        total_tokens += t_tok
+
+    return {
+        "businessDate": business_date.isoformat(),
+        "promptTokens": total_prompt,
+        "completionTokens": total_completion,
+        "totalTokens": total_tokens,
+        "panelModels": by_model,
+        "automationRuns": by_run_type,
+    }

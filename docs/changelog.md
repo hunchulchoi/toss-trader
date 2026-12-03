@@ -17,6 +17,9 @@
 - **실데이터 69세션(2026-08-25~12-03, KOSPI -21.11% 하락장) 리플레이 기반 v3.1 보정**: 하락장 역추세 과매도(`-45.95%`)와 1.0×ATR 조기 손절(60회)이 손실 주원인임을 확인해, `069500 > MA20` 시장 레짐 필터, `MA200` 장기 상승추세 필터, `1.8×ATR` 손절 바닥, `3.5R` 목표가 및 `+1.5R` 본절 / `+2.0R`부터 `max(2.0×ATR, 6%)` 트레일링 스탑으로 보정했다(리플레이 결과 `-23.94% → +3.68%`, 승률 `62.5%`, MDD `-9.71%`). 또한 실 Claude 호출에서 확인된 `max_tokens=512` JSON 잘림을 `1536` 및 강건한 JSON 추출기로 보완하고, Gemini 기본 모델을 `gemini-3.8-flash` / `gemini-4-neon`, 패널 최종 Judge(하루 2회) 모델을 `claude-opus-5-5`로 설정했다
 - 기록 시각: 2026-12-03 16:07 KST
 
+- **Cursor CLI 하이브리드 패널 & 마감 브리핑 토큰/잔액 푸터**: `hermes-panel-runner.py`에서 Quant(`gpt-5.6-sol-high-fast`)·Skeptic(`grok-4.7-high-fast`)을 Cursor CLI(`/panel-mcp` 포함) 1순위로 호출하고 실패 시 Anthropic/Gemini API로 자동 폴백하도록 구성했다. 마감 브리핑(`briefing.kind="close"`) 하단에는 KST 당일 총 토큰(모델·단계별, 직결 API 추정 비용 `$`)과 Rule/Hermes 모의 계좌 잔액(총자산·현금·보유 종목 수)을 원장 기준으로 자동 첨부한다
+- 기록 시각: 2026-12-03 16:25 KST
+
 ### Hermes 0.18.2 → 0.23.6 업그레이드
 
 - 공용 Hermes와 `hermes-analysis`를 Hermes Agent v0.23.6

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import urllib.error
@@ -15,7 +16,10 @@ from typing import Any
 AUTOMATION_URL = os.environ.get(
     "TOSS_AUTOMATION_URL", "http://toss-trader-automation:8088"
 ).rstrip("/")
-CURSOR_AGENT = os.environ.get("CURSOR_AGENT_BIN", "/usr/local/bin/cursor-agent")
+CURSOR_AGENT = os.environ.get(
+    "CURSOR_AGENT_BIN",
+    shutil.which("cursor-agent") or "/usr/local/bin/cursor-agent",
+)
 HERMES = os.environ.get("HERMES_BIN", "/opt/hermes/.venv/bin/hermes")
 PAPER_MCP_URL = os.environ.get(
     "TOSS_PAPER_MCP_URL", "http://toss-trader-paper-mcp:8090/panel-mcp"
@@ -31,13 +35,16 @@ ANTHROPIC_PANEL_MODEL = os.environ.get("ANTHROPIC_PANEL_MODEL", "claude-sonnet-5
 ANTHROPIC_JUDGE_MODEL = os.environ.get("ANTHROPIC_JUDGE_MODEL", "claude-opus-5-5")
 GEMINI_PANEL_PRO_MODEL = os.environ.get("GEMINI_PANEL_PRO_MODEL", "gemini-4-neon")
 GEMINI_PANEL_FLASH_MODEL = os.environ.get("GEMINI_PANEL_FLASH_MODEL", "gemini-3.8-flash")
+CURSOR_QUANT_MODEL = os.environ.get("CURSOR_QUANT_MODEL", "gpt-5.6-sol-high-fast")
+CURSOR_SKEPTIC_MODEL = os.environ.get("CURSOR_SKEPTIC_MODEL", "grok-4.7-high-fast")
 
 ROLES = {
     "gpt": {
         "role": "quant analyst",
-        "provider": "anthropic",
-        "model": ANTHROPIC_PANEL_MODEL,
-        "legacy_model": "cursor-grok-4.6-high-fast",
+        "provider": "cursor-cli",
+        "model": CURSOR_QUANT_MODEL,
+        "fallback_provider": "anthropic",
+        "fallback_model": ANTHROPIC_PANEL_MODEL,
         "instruction": (
             "수익률·체결·신호·후보 funnel을 정량 분석하라. 비교 가능한 수치와 "
             "데이터 한계를 구분하고, 제공되지 않은 값을 추정하지 마라. 오늘 근거로 "
@@ -46,9 +53,10 @@ ROLES = {
     },
     "grok": {
         "role": "skeptic / anomaly detector",
-        "provider": "gemini",
-        "model": GEMINI_PANEL_PRO_MODEL,
-        "legacy_model": "cursor-grok-4.6-high-fast",
+        "provider": "cursor-cli",
+        "model": CURSOR_SKEPTIC_MODEL,
+        "fallback_provider": "gemini",
+        "fallback_model": GEMINI_PANEL_PRO_MODEL,
         "instruction": (
             "이상치·장부 불일치·PIT/미래참조·데이터 누락·운영 실패 가능성을 "
             "공격적으로 찾되, JSON에 없는 사실은 만들지 마라. 다른 개선안의 "
@@ -59,7 +67,8 @@ ROLES = {
         "role": "Risk Manager",
         "provider": "gemini",
         "model": GEMINI_PANEL_FLASH_MODEL,
-        "legacy_model": "gemini-3.7-flash-high",
+        "fallback_provider": "anthropic",
+        "fallback_model": ANTHROPIC_PANEL_MODEL,
         "instruction": (
             "노출·현금·손실·거절 사유·체결 및 시스템 위험을 평가하라. "
             "universe membership과 주문 실행 Risk를 혼동하지 마라. 개선안의 "
@@ -267,60 +276,93 @@ def _direct_gemini_call(
     }
 
 
-def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
-    spec = ROLES[name]
+def _direct_api_fallback(
+    *,
+    preferred: str,
+    preferred_model: str,
+    role: str,
+    prompt: str,
+) -> dict[str, Any]:
     anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    preferred = str(spec.get("provider") or "anthropic")
-    if preferred == "anthropic" and len(anthropic_key) >= 16:
-        try:
-            return _direct_anthropic_call(
-                api_key=anthropic_key,
-                model=str(spec["model"]),
-                prompt=prompt,
-                role=str(spec["role"]),
-            )
-        except RuntimeError:
-            if len(gemini_key) >= 16:
-                return _direct_gemini_call(
-                    api_key=gemini_key,
-                    model=GEMINI_PANEL_PRO_MODEL,
-                    prompt=prompt,
-                    role=str(spec["role"]),
-                )
-            raise
-    if preferred == "gemini" and len(gemini_key) >= 16:
-        try:
-            return _direct_gemini_call(
-                api_key=gemini_key,
-                model=str(spec["model"]),
-                prompt=prompt,
-                role=str(spec["role"]),
-            )
-        except RuntimeError:
-            if len(anthropic_key) >= 16:
+    order = (
+        (("anthropic", preferred_model), ("gemini", GEMINI_PANEL_PRO_MODEL))
+        if preferred == "anthropic"
+        else (("gemini", preferred_model), ("anthropic", ANTHROPIC_PANEL_MODEL))
+    )
+    last_error: Exception | None = None
+    for provider, model in order:
+        if provider == "anthropic" and len(anthropic_key) >= 16:
+            try:
                 return _direct_anthropic_call(
                     api_key=anthropic_key,
-                    model=ANTHROPIC_PANEL_MODEL,
+                    model=model,
                     prompt=prompt,
-                    role=str(spec["role"]),
+                    role=role,
                 )
-            raise
-    if len(anthropic_key) >= 16:
-        return _direct_anthropic_call(
-            api_key=anthropic_key,
-            model=ANTHROPIC_PANEL_MODEL,
+            except (RuntimeError, TypeError) as error:
+                last_error = error
+        elif provider == "gemini" and len(gemini_key) >= 16:
+            try:
+                return _direct_gemini_call(
+                    api_key=gemini_key,
+                    model=model,
+                    prompt=prompt,
+                    role=role,
+                )
+            except (RuntimeError, TypeError) as error:
+                last_error = error
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("no configured fallback API provider available")
+
+
+def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
+    spec = ROLES[name]
+    role = str(spec["role"])
+    preferred = str(spec.get("provider") or "cursor-cli")
+    model = str(spec["model"])
+    fallback_provider = str(spec.get("fallback_provider") or "anthropic")
+    fallback_model = str(spec.get("fallback_model") or ANTHROPIC_PANEL_MODEL)
+
+    if preferred == "cursor-cli":
+        try:
+            return _cursor_cli_call(
+                name=name, model=model, role=role, prompt=prompt
+            )
+        except (OSError, RuntimeError, TypeError):
+            return _direct_api_fallback(
+                preferred=fallback_provider,
+                preferred_model=fallback_model,
+                role=role,
+                prompt=prompt,
+            )
+
+    try:
+        return _direct_api_fallback(
+            preferred=preferred,
+            preferred_model=model,
+            role=role,
             prompt=prompt,
-            role=str(spec["role"]),
         )
-    if len(gemini_key) >= 16:
-        return _direct_gemini_call(
-            api_key=gemini_key,
-            model=GEMINI_PANEL_PRO_MODEL,
-            prompt=prompt,
-            role=str(spec["role"]),
+    except (OSError, RuntimeError, TypeError):
+        return _cursor_cli_call(
+            name=name, model=CURSOR_QUANT_MODEL, role=role, prompt=prompt
         )
+
+
+def _cursor_cli_call(
+    *,
+    name: str,
+    model: str,
+    role: str,
+    prompt: str,
+) -> dict[str, Any]:
     started_at = datetime.now(UTC)
+    env = dict(os.environ)
+    if Path("/opt/data").is_dir():
+        env["HOME"] = "/opt/data"
+        env["XDG_CONFIG_HOME"] = "/opt/data/.config"
     with tempfile.TemporaryDirectory(prefix=f"toss-panel-{name}-") as temp_dir:
         cursor_dir = Path(temp_dir) / ".cursor"
         cursor_dir.mkdir()
@@ -338,17 +380,13 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
                 "--workspace",
                 temp_dir,
                 "--model",
-                str(spec.get("legacy_model") or spec["model"]),
+                model,
                 "--output-format",
                 "json",
                 prompt,
             ],
             cwd=temp_dir,
-            env={
-                **os.environ,
-                "HOME": "/opt/data",
-                "XDG_CONFIG_HOME": "/opt/data/.config",
-            },
+            env=env,
             capture_output=True,
             text=True,
             timeout=300,
@@ -362,7 +400,7 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
             f"{name} agent failed with exit {process.returncode}{suffix}"
         )
     try:
-        payload = json.loads(process.stdout)
+        payload = _parse_cli_json_stdout(process.stdout)
     except json.JSONDecodeError as error:
         raise RuntimeError(f"{name} agent returned invalid JSON") from error
     if not isinstance(payload, dict):
@@ -375,9 +413,9 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
     prompt_tokens = _token(usage, "inputTokens", "promptTokens")
     completion_tokens = _token(usage, "outputTokens", "completionTokens")
     return {
-        "role": str(spec["role"]),
+        "role": role,
         "provider": "cursor-agent",
-        "model": str(spec["model"]),
+        "model": model,
         "content": content.strip()[:5000],
         "startedAt": started_at.isoformat(),
         "finishedAt": finished_at.isoformat(),
@@ -389,6 +427,18 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
         "cacheReadTokens": _token(usage, "cacheReadTokens"),
         "cacheWriteTokens": _token(usage, "cacheWriteTokens"),
     }
+
+
+def _parse_cli_json_stdout(raw: str) -> object:
+    text = raw.strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):
+            candidate = line.strip()
+            if candidate.startswith("{") and candidate.endswith("}"):
+                return json.loads(candidate)
+        raise
 
 
 def _token(usage: dict[str, Any], *keys: str) -> int:
