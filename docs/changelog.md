@@ -5,6 +5,29 @@
 쓴다. 배포 시각이 다르면 실제 배포 시각을 별도로 쓴다.
 매매 권고 아님.
 
+## 2026-12-03
+
+### hermes-analysis 모델을 Codex에서 Claude로 전환
+
+- `hermes-analysis`(n8n이 `hermes-analysis:8642`로 호출) 모델을
+  `openai-codex/gpt-5.6-terra`에서 `anthropic/claude-haiku-5-5`로 바꿨다.
+  메인 Hermes(2026-11-12 전환)와 같은 설정이다
+- 계기: Codex 할당량 소진(429, 약 6일 후 재시도)으로 2026-12-03 08:00 DGST
+  모닝 브리핑이 실패했다. 이 서비스를 쓰는 n8n 워크플로는 DGST 브리핑·DGST 에러
+  분석·Toss Trader 시장 분석·Hermes 자격증명 점검이다
+- 설정은 이미지에 내장돼 있어 `automation/hermes-analysis/config.yaml`을
+  `/opt/hermes-analysis/config.yaml`에 읽기 전용으로 마운트했다. 보안 패치 이미지
+  `runtime-security/toss-trader-hermes-analysis-1:20261026`은 그대로 쓴다
+- `ANTHROPIC_API_KEY`는 Hermes Infisical 프로젝트에만 있어 toss-trader 프로젝트
+  주입 위에 Hermes 프로젝트를 겹쳐 주입한다. `HERMES_API_KEY`는 두 프로젝트 값이
+  같음을 해시로 확인했다
+- 기록 시각: 2026-12-03 11:34 KST
+- 배포 시각: 2026-12-03 11:28 KST. 두 Infisical 프로젝트 주입 후 `--no-deps`로
+  `hermes-analysis`만 재생성. health `healthy`, API key 불변 확인.
+  시험 호출은 Anthropic 크레딧 부족(HTTP 400)으로 실패해 크레딧 충전 전까지
+  분석 응답 없음. 메인 Hermes도 2026-11-12부터 같은 오류
+- 기록 시각: 2026-12-03 11:34 KST
+
 ## 2026-09-07
 
 ### pit-collector 데몬 외부 API 일시 장애 격리 및 재시도 백오프

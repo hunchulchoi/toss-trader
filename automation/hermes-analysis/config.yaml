@@ -1,9 +1,8 @@
 _config_version: 33
 
 model:
-  default: gpt-5.6-terra
-  provider: openai-codex
-  base_url: https://chatgpt.com/backend-api/codex
+  default: claude-haiku-5-5
+  provider: anthropic
 
 platform_toolsets:
   api_server: []
