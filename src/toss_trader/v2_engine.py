@@ -237,9 +237,10 @@ def ratchet_position_plan(
 ) -> V2PositionPlan:
     """Advance high-water mark and ratchet trailing stop upward (never down).
 
-    - At +1.0R: locks breakeven stop (entry * 1.003 to cover KRX fees/tax),
-      dropping `plan.current_open_heat` to 0.
-    - At +1.5R+: trails below high-water mark by max(1.2 * ATR14, 3% of HWM).
+    - At +BREAKEVEN_TRIGGER_R (1.5R): locks breakeven stop (entry * 1.003 to
+      cover KRX fees/tax), dropping `plan.current_open_heat` to 0.
+    - At +TRAILING_TRIGGER_R (2.0R)+: trails below high-water mark by
+      max(TRAILING_ATR_MULTIPLE * ATR14, TRAILING_MIN_PCT of HWM) = max(2.0 * ATR14, 6%).
     """
     if not bars:
         return plan

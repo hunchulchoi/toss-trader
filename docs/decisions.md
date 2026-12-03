@@ -36,6 +36,15 @@ Status: accepted 2026-12-03
   `sizeMultiplier` (`0.5`–`1.5`) with accurate `observedAt` and D-1 5m liquidity
   baseline, and switch `hermes-panel-runner.py` to direct Anthropic/Gemini APIs.
 - Keep `TRADING_ENABLED=false` (paper-only); live trading remains disabled.
+- v3.1 calibration (supersedes the exit and stop values above, same day): after
+  a 69-session replay (2026-08-25 to 2026-12-03, KOSPI -21.11%), add a
+  `069500` D-1 close `>=` MA20 market regime gate (fails open below 20 bars)
+  and an MA200 long-term trend filter; raise the ATR stop floor to `1.8x ATR`
+  for both Rule and Hermes; set targets to `3.5R` (breakout/pullback, 20
+  sessions), `2.5R` (oversold, 12 sessions), otherwise `3.0R` (15 sessions);
+  lock breakeven at `+1.5R` and trail from `+2.0R` by
+  `max(2.0 * ATR14, 6% * HWM)`. The replay result (+3.68%) is in-sample to
+  this calibration; the 2026-12-04 paper reset is the first out-of-sample run.
 
 ## ADR-016 Scope RECLAIM_LOST to Hunter signals
 
