@@ -658,6 +658,92 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
         self.assertIn("Hermes: 총자산 905,757원 / 현금 642,100원 (보유 5종목)", text)
         ledger.close()
 
+    def test_gemini_decision_trade_and_momentum_analyzers(self) -> None:
+        from toss_trader.advisor import (
+            GeminiDecisionMomentumAnalyzer,
+            GeminiDecisionTradeAnalyzer,
+        )
+        from toss_trader.llm import DecisionResult, GeminiDecisionClient
+
+        class FakeDecisionClient:
+            def __init__(self, answers: dict) -> None:
+                self._answers = answers
+
+            def decide(self, *, input_text: str, questions: dict) -> DecisionResult:
+                del input_text, questions
+                return DecisionResult(
+                    answers=self._answers,
+                    model="gemini-decision-1",
+                    prompt_tokens=650,
+                    completion_tokens=0,
+                    total_tokens=650,
+                )
+
+        trade_analyzer = GeminiDecisionTradeAnalyzer(
+            FakeDecisionClient(
+                {
+                    "approve_entry": {"noul": 0.85, "confidence": 0.85},
+                    "conviction": {
+                        "choice": "high",
+                        "probabilities": {"low": 0.1, "medium": 0.3, "high": 0.6},
+                    },
+                    "veto_code": {"choice": "NONE", "confidence": 0.9},
+                }
+            )  # type: ignore[arg-type]
+        )
+        res = trade_analyzer.analyze(
+            {"signal": {"symbol": "068270", "reason": "hermes-experimental v2.3"}}
+        )
+        self.assertEqual(res.completion_tokens, 0)
+        self.assertEqual(res.total_tokens, 650)
+        advice, _ = parse_hermes_trade_advice(
+            res.content, signal_reason="hermes-experimental v2.3"
+        )
+        self.assertTrue(advice.approved)
+        self.assertEqual(advice.conviction, "high")
+        self.assertEqual(advice.size_multiplier, Decimal("1.25"))
+
+        mom_analyzer = GeminiDecisionMomentumAnalyzer(
+            FakeDecisionClient(
+                {
+                    "v_068270": {"choice": "approve", "confidence": 0.88},
+                    "v_005930": {"choice": "watch", "confidence": 0.62},
+                }
+            )  # type: ignore[arg-type]
+        )
+        mom_res = mom_analyzer.analyze(
+            {
+                "candidates": [
+                    {"symbol": "068270", "name": "셀트리온"},
+                    {"symbol": "005930", "name": "삼성전자"},
+                ]
+            }
+        )
+        parsed = json.loads(mom_res.content)["decisions"]
+        self.assertEqual(parsed[0]["verdict"], "approve")
+        self.assertEqual(parsed[1]["verdict"], "watch")
+
+        # Verify GeminiDecisionClient sends x-goog-api-key header (not URL query)
+        captured = []
+
+        def fake_urlopen(request, timeout=None):
+            del timeout
+            captured.append(request)
+            return FakeHttpResponse(
+                {
+                    "answers": {"q": {"noul": 0.9}},
+                    "usage": {"total_input_tokens": 100, "total_output_tokens": 0, "total_tokens": 100},
+                }
+            )
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client = GeminiDecisionClient(api_key="AIza" + "z" * 20)
+            dec = client.decide(input_text="hi", questions={"q": {"type": "noul", "instructions": "ok?"}})
+            self.assertEqual(dec.total_tokens, 100)
+            self.assertEqual(dec.completion_tokens, 0)
+        self.assertNotIn("key=", captured[0].full_url)
+        self.assertTrue(captured[0].full_url.endswith("/v1beta/decisions"))
+
     def test_market_review_sets_observed_at_and_daily_5m_baseline_at_open(self) -> None:
         from toss_trader.v2_engine import ArmedTradePlan
 

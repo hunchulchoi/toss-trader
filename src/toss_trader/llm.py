@@ -16,6 +16,7 @@ DEFAULT_ANTHROPIC_FAST_MODEL = "claude-haiku-5-5"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_PRO_MODEL = "gemini-4-neon"
+DEFAULT_GEMINI_DECISION_MODEL = "gemini-decision-1"
 MAX_PAYLOAD_CHARS = 65_536
 
 
@@ -189,6 +190,93 @@ class GeminiAnalyzer:
         except (OSError, json.JSONDecodeError) as error:
             raise RuntimeError("Gemini API request failed") from error
         return _parse_gemini_response(payload, model=self._model)
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionResult:
+    answers: Mapping[str, Mapping[str, Any]]
+    model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class GeminiDecisionClient:
+    """Direct client for Gemini Decisions API (`POST /v1beta/decisions`).
+
+    Zero output tokens, single prefill pass, calibrated probabilities.
+    """
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = DEFAULT_GEMINI_DECISION_MODEL,
+        base_url: str = DEFAULT_GEMINI_BASE_URL,
+        timeout_seconds: int = 30,
+    ) -> None:
+        if not api_key or len(api_key.strip()) < 16:
+            raise ValueError("GEMINI_API_KEY must be provided")
+        self._api_key = api_key.strip()
+        self._model = model
+        self._url = f"{base_url.rstrip('/')}/v1beta/decisions"
+        self._timeout_seconds = timeout_seconds
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def decide(
+        self,
+        *,
+        input_text: str,
+        questions: Mapping[str, Mapping[str, Any]],
+    ) -> DecisionResult:
+        body = {
+            "model": self._model,
+            "input": input_text[:MAX_PAYLOAD_CHARS],
+            "questions": dict(questions),
+        }
+        request = urllib.request.Request(
+            self._url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "x-goog-api-key": self._api_key,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=self._timeout_seconds
+            ) as response:
+                payload = json.loads(response.read())
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(
+                f"Gemini Decisions API request failed (HTTP {error.code})"
+            ) from error
+        except (OSError, json.JSONDecodeError) as error:
+            raise RuntimeError("Gemini Decisions API request failed") from error
+        if not isinstance(payload, Mapping):
+            raise TypeError("Gemini Decisions API response is not an object")
+        answers = payload.get("answers")
+        if not isinstance(answers, Mapping) or not answers:
+            raise RuntimeError("Gemini Decisions API response is missing answers")
+        usage = payload.get("usage")
+        usage = usage if isinstance(usage, Mapping) else {}
+        prompt_tokens = _non_neg_int(usage.get("total_input_tokens"))
+        completion_tokens = _non_neg_int(usage.get("total_output_tokens"))
+        total_tokens = max(
+            _non_neg_int(usage.get("total_tokens")),
+            prompt_tokens + completion_tokens,
+        )
+        return DecisionResult(
+            answers=answers,
+            model=self._model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+        )
 
 
 class MultiProviderAnalyzer:

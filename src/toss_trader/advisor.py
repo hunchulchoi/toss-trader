@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -8,7 +9,13 @@ from typing import Any
 
 from .automation import HermesAnalysis
 from .execution import HERMES_HUNTER_SIGNAL_REASON, TradeAdvice
-from .llm import JsonAnalyzer, build_analyzer_from_env
+from .llm import (
+    DEFAULT_GEMINI_DECISION_MODEL,
+    GeminiDecisionClient,
+    JsonAnalyzer,
+    MultiProviderAnalyzer,
+    build_analyzer_from_env,
+)
 from .models import Candle, TradeSignal
 from .paper import PaperLedgerStore
 from .risk import RiskContext
@@ -301,6 +308,194 @@ def _compact_bars(candles: Sequence[Candle], limit: int) -> list[dict[str, str]]
     ]
 
 
+class GeminiDecisionTradeAnalyzer:
+    """Zero-output-token trade decision analyzer powered by `gemini-decision-1`."""
+
+    def __init__(self, client: GeminiDecisionClient) -> None:
+        self._client = client
+
+    def analyze(self, payload: dict[str, Any]) -> HermesAnalysis:
+        signal = payload.get("signal")
+        reason = (
+            str(signal.get("reason") or "")
+            if isinstance(signal, Mapping)
+            else ""
+        )
+        is_hunter = reason == HERMES_HUNTER_SIGNAL_REASON
+        veto_criteria = {
+            "NONE": "No fatal disqualifier; signal can be approved.",
+            "LIQUIDITY_TOO_THIN": (
+                "Recent 5m trading value is near zero or order participation exceeds 25%."
+            ),
+            "MARKET_DIVERGENCE": (
+                "Severe intraday sell-off or breakdown clearly contradicting the setup."
+            ),
+            "DATA_MISSING": "Essential price or liquidity inputs are absent.",
+            "EVENT_RISK": "Confirmed imminent adverse corporate event.",
+        }
+        if is_hunter:
+            veto_criteria["RECLAIM_LOST"] = (
+                "Intraday momentum reclaim level has clearly failed."
+            )
+        questions: dict[str, dict[str, Any]] = {
+            "approve_entry": {
+                "type": "noul",
+                "instructions": (
+                    "Should this Korean equity paper-trading BUY signal be approved? "
+                    "Hard safety limits (stop-loss, cash, heat, events, gap) are already "
+                    "enforced deterministically. Default to Yes unless concrete fatal "
+                    "liquidity collapse or severe intraday breakdown exists."
+                ),
+            },
+            "conviction": {
+                "type": "choice",
+                "instructions": "Rate entry conviction for position size scaling.",
+                "criteria": {
+                    "high": (
+                        "Strong uptrend/breakout above MA50 & MA200 with healthy "
+                        "volume/liquidity and favorable R:R."
+                    ),
+                    "medium": "Valid standard setup with normal liquidity and no red flags.",
+                    "low": (
+                        "Marginal setup, weak volume, or stretched entry needing smaller size."
+                    ),
+                },
+            },
+            "veto_code": {
+                "type": "choice",
+                "instructions": (
+                    "Pick the primary fatal veto code if rejecting, or NONE if approving."
+                ),
+                "criteria": veto_criteria,
+            },
+        }
+        result = self._client.decide(
+            input_text=json.dumps(payload, ensure_ascii=False, default=str),
+            questions=questions,
+        )
+        answers = result.answers
+        approve_ans = answers.get("approve_entry", {})
+        approve_prob = float(approve_ans.get("noul", 0.5))
+        conv_ans = answers.get("conviction", {})
+        conv_choice = str(conv_ans.get("choice") or "medium").lower()
+        if conv_choice not in {"low", "medium", "high"}:
+            conv_choice = "medium"
+        conv_probs = conv_ans.get("probabilities") or {}
+        p_low = float(conv_probs.get("low", 0.0))
+        p_med = float(conv_probs.get("medium", 1.0 if not conv_probs else 0.0))
+        p_high = float(conv_probs.get("high", 0.0))
+        weighted_mult = round(0.5 * p_low + 1.0 * p_med + 1.5 * p_high, 2)
+        weighted_mult = min(max(weighted_mult, 0.5), 1.5)
+
+        veto_ans = answers.get("veto_code", {})
+        veto_choice = str(veto_ans.get("choice") or "NONE")
+        veto_conf = float(veto_ans.get("confidence", 0.0))
+
+        approved = approve_prob >= 0.45 and (
+            veto_choice == "NONE" or approve_prob >= 0.65
+        )
+        veto_codes = (
+            []
+            if approved
+            else (
+                [veto_choice]
+                if veto_choice != "NONE" and veto_choice in veto_criteria
+                else ["MARKET_DIVERGENCE"]
+            )
+        )
+        status_kr = "승인" if approved else f"거부({','.join(veto_codes)})"
+        rationale = (
+            f"{result.model} 판정: {status_kr} "
+            f"(승인확률 {approve_prob:.0%}, 확신도 {conv_choice} "
+            f"비중 {weighted_mult:.2f}x, veto={veto_choice} {veto_conf:.0%})."
+        )
+        content = json.dumps(
+            {
+                "approved": approved,
+                "conviction": conv_choice,
+                "sizeMultiplier": weighted_mult,
+                "rationale": rationale,
+                "vetoCodes": veto_codes,
+                "evidence": {
+                    "model": result.model,
+                    "approveProbability": round(approve_prob, 4),
+                    "convictionProbabilities": {
+                        "low": round(p_low, 4),
+                        "medium": round(p_med, 4),
+                        "high": round(p_high, 4),
+                    },
+                    "vetoChoice": veto_choice,
+                    "vetoConfidence": round(veto_conf, 4),
+                },
+            },
+            ensure_ascii=False,
+        )
+        return HermesAnalysis(
+            content=content,
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.completion_tokens,
+            total_tokens=result.total_tokens,
+        )
+
+
+class GeminiDecisionMomentumAnalyzer:
+    """Zero-output-token Hunter candidate classifier powered by `gemini-decision-1`."""
+
+    def __init__(self, client: GeminiDecisionClient) -> None:
+        self._client = client
+
+    def analyze(self, payload: dict[str, Any]) -> HermesAnalysis:
+        candidates = payload.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise ValueError("momentum decision requires candidates")
+        questions: dict[str, dict[str, Any]] = {}
+        symbols: list[str] = []
+        for item in candidates:
+            if not isinstance(item, Mapping):
+                continue
+            sym = str(item.get("symbol") or "").strip()
+            if not sym or sym in symbols:
+                continue
+            symbols.append(sym)
+            name = str(item.get("name") or sym)
+            questions[f"v_{sym}"] = {
+                "type": "choice",
+                "instructions": (
+                    f"Classify intraday momentum reclaim candidate {name} ({sym}). "
+                    "Approve strong market-aligned reclaims with tight stop and healthy volume."
+                ),
+                "criteria": {
+                    "approve": "Strong reclaim hold, healthy acceleration, favorable R:R.",
+                    "watch": "Borderline strength or moderate volume; observe first.",
+                    "reject": "Weak reclaim, excessive stop distance, or collapsing volume.",
+                },
+            }
+        result = self._client.decide(
+            input_text=json.dumps(payload, ensure_ascii=False, default=str),
+            questions=questions,
+        )
+        decisions: list[dict[str, str]] = []
+        for sym in symbols:
+            ans = result.answers.get(f"v_{sym}", {})
+            verdict = str(ans.get("choice") or "watch").lower()
+            if verdict not in {"approve", "watch", "reject"}:
+                verdict = "watch"
+            conf = float(ans.get("confidence", 0.0))
+            decisions.append(
+                {
+                    "symbol": sym,
+                    "verdict": verdict,
+                    "rationale": f"{result.model} 분류: {verdict} (확률 {conf:.0%}).",
+                }
+            )
+        return HermesAnalysis(
+            content=json.dumps({"decisions": decisions}, ensure_ascii=False),
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=result.completion_tokens,
+            total_tokens=result.total_tokens,
+        )
+
+
 def create_hermes_trade_advisor(
     *,
     api_key: str,
@@ -308,7 +503,7 @@ def create_hermes_trade_advisor(
     audit: PaperLedgerStore,
     symbol_names: Mapping[str, str],
 ) -> HermesTradeAdvisor:
-    analyzer = build_analyzer_from_env(
+    fallback = build_analyzer_from_env(
         system_prompt=HERMES_TRADE_PROMPT,
         json_mode=True,
         timeout_seconds=90,
@@ -316,6 +511,22 @@ def create_hermes_trade_advisor(
         hermes_api_key=api_key,
         hermes_base_url=base_url,
     )
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if len(gemini_key) >= 16:
+        decision_model = (
+            os.environ.get("GEMINI_DECISION_MODEL", "").strip()
+            or DEFAULT_GEMINI_DECISION_MODEL
+        )
+        analyzer: JsonAnalyzer = MultiProviderAnalyzer(
+            (
+                GeminiDecisionTradeAnalyzer(
+                    GeminiDecisionClient(api_key=gemini_key, model=decision_model)
+                ),
+                fallback,
+            )
+        )
+    else:
+        analyzer = fallback
     return HermesTradeAdvisor(
         analyzer=analyzer,
         audit=audit,
@@ -363,7 +574,7 @@ def review_momentum_shadow_once(
             for item in candidates
         ],
     }
-    analyzer = build_analyzer_from_env(
+    fallback = build_analyzer_from_env(
         system_prompt=HERMES_MOMENTUM_SHADOW_PROMPT,
         json_mode=True,
         timeout_seconds=90,
@@ -371,6 +582,22 @@ def review_momentum_shadow_once(
         hermes_api_key=api_key,
         hermes_base_url=base_url,
     )
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if len(gemini_key) >= 16:
+        decision_model = (
+            os.environ.get("GEMINI_DECISION_MODEL", "").strip()
+            or DEFAULT_GEMINI_DECISION_MODEL
+        )
+        analyzer: JsonAnalyzer = MultiProviderAnalyzer(
+            (
+                GeminiDecisionMomentumAnalyzer(
+                    GeminiDecisionClient(api_key=gemini_key, model=decision_model)
+                ),
+                fallback,
+            )
+        )
+    else:
+        analyzer = fallback
     started_at = datetime.now(UTC)
     usage = HermesAnalysis(content="")
     try:
