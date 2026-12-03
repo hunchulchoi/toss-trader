@@ -870,19 +870,29 @@ class AlertmanagerReporter:
 
 
 def create_daily_automation_from_env() -> DailyAutomation:
+    from .llm import build_analyzer_from_env
+
     api_key = os.environ.get("HERMES_API_KEY", "")
     alertmanager_url = os.environ.get(
         "ALERTMANAGER_API_URL",
         "http://alertmanager:9093/api/v2/alerts",
     )
+    analyzer = build_analyzer_from_env(
+        system_prompt=(
+            "너는 Toss Trader paper trading 운영 분석기다. "
+            "제공된 JSON만 분석하고 도구를 호출하지 마라. "
+            "한국어 평문 6줄 이내로 결과, 신호, 체결, 실패, "
+            "수익률, 다음 확인사항을 요약하라. 매매 추천은 하지 마라."
+        ),
+        prefer_fast=True,
+        hermes_api_key=api_key,
+        hermes_base_url=os.environ.get(
+            "HERMES_API_BASE_URL", "http://hermes-analysis:8642"
+        ),
+    )
     return DailyAutomation(
         run_cycle=PaperCycleProcess().run,
-        analyze=HermesAnalyzer(
-            api_key=api_key,
-            base_url=os.environ.get(
-                "HERMES_API_BASE_URL", "http://hermes-analysis:8642"
-            ),
-        ).analyze,
+        analyze=analyzer.analyze,
         report=AlertmanagerReporter(
             url=alertmanager_url,
         ).report,
@@ -910,16 +920,20 @@ def create_intraday_paper_automation_from_env() -> IntradayPaperAutomation:
 
 
 def create_market_scan_automation_from_env() -> MarketScanAutomation:
+    from .llm import build_analyzer_from_env
+
     api_key = os.environ.get("HERMES_API_KEY", "")
+    analyzer = build_analyzer_from_env(
+        system_prompt=MARKET_SCAN_SYSTEM_PROMPT,
+        prefer_fast=True,
+        hermes_api_key=api_key,
+        hermes_base_url=os.environ.get(
+            "HERMES_API_BASE_URL", "http://hermes-analysis:8642"
+        ),
+    )
     return MarketScanAutomation(
         run_scan=MarketScanProcess().run,
-        analyze=HermesAnalyzer(
-            api_key=api_key,
-            base_url=os.environ.get(
-                "HERMES_API_BASE_URL", "http://hermes-analysis:8642"
-            ),
-            system_prompt=MARKET_SCAN_SYSTEM_PROMPT,
-        ).analyze,
+        analyze=analyzer.analyze,
         report=AlertmanagerReporter(
             url=os.environ.get(
                 "ALERTMANAGER_API_URL",
@@ -1455,20 +1469,35 @@ class WorkflowTaskService:
 
 
 def create_workflow_task_service_from_env() -> WorkflowTaskService:
+    from .llm import build_analyzer_from_env
+
     api_key = os.environ.get("HERMES_API_KEY", "")
     base_url = os.environ.get("HERMES_API_BASE_URL", "http://hermes-analysis:8642")
     alertmanager_url = os.environ.get(
         "ALERTMANAGER_API_URL", "http://alertmanager:9093/api/v2/alerts"
     )
+    market_analyzer = build_analyzer_from_env(
+        system_prompt=MARKET_SCAN_SYSTEM_PROMPT,
+        prefer_fast=True,
+        hermes_api_key=api_key,
+        hermes_base_url=base_url,
+    )
+    daily_analyzer = build_analyzer_from_env(
+        system_prompt=(
+            "너는 Toss Trader paper trading 운영 분석기다. "
+            "제공된 JSON만 분석하고 도구를 호출하지 마라. "
+            "한국어 평문 6줄 이내로 결과, 신호, 체결, 실패, "
+            "수익률, 다음 확인사항을 요약하라. 매매 추천은 하지 마라."
+        ),
+        prefer_fast=True,
+        hermes_api_key=api_key,
+        hermes_base_url=base_url,
+    )
     return WorkflowTaskService(
         paper=PaperPortfolioProcess(),
         market_scan=MarketScanProcess(),
-        market_analyzer=HermesAnalyzer(
-            api_key=api_key,
-            base_url=base_url,
-            system_prompt=MARKET_SCAN_SYSTEM_PROMPT,
-        ),
-        daily_analyzer=HermesAnalyzer(api_key=api_key, base_url=base_url),
+        market_analyzer=market_analyzer,  # type: ignore[arg-type]
+        daily_analyzer=daily_analyzer,  # type: ignore[arg-type]
         market_reporter=AlertmanagerReporter(
             url=alertmanager_url,
             alert_name="TossTraderMarketScan",

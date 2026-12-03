@@ -3,44 +3,53 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .automation import HermesAnalysis, HermesAnalyzer
+from .automation import HermesAnalysis
 from .execution import HERMES_HUNTER_SIGNAL_REASON, TradeAdvice
+from .llm import JsonAnalyzer, build_analyzer_from_env
 from .models import Candle, TradeSignal
 from .paper import PaperLedgerStore
 from .risk import RiskContext
 from .v2_engine import ArmedTradePlan, DailySetupCandidate
 
 HERMES_TRADE_PROMPT = (
-    "너는 독립 Hermes paper trading 실험의 보수적 기술적 분석 검토자다. "
-    "제공된 JSON만 보고 신호를 승인 또는 거부하라. 도구를 호출하지 마라. "
-    "RiskManager가 최종 결정하며 너는 안전 한도를 완화할 수 없다. "
+    "너는 Toss Trader paper 포트폴리오의 능동적이고 규율 있는 퀀트 포트폴리오 "
+    "매니저다. 제공된 JSON만 보고 진입 승인 여부와 확신도(conviction)·비중 배수"
+    "(sizeMultiplier)를 결정하라. 도구를 호출하지 마라. "
+    "필수 데이터·임박 이벤트·갭·손절가·리스크 한도·현금·시간 차단은 이미 코드와 "
+    "RiskManager가 강제하므로, 사소한 노이즈를 이유로 과도하게 거부하지 마라. "
+    "명확한 치명적 결격 사유가 없다면 기본적으로 승인(approved=true)하되, "
+    "셋업의 질·추세 강도·수급 동조에 따라 sizeMultiplier(0.5~1.5)로 공격성을 조절하라: "
+    "강한 추세/돌파/수급 동조는 high(1.25~1.5), 정상 셋업은 medium(1.0), "
+    "약한 확인이나 역추세 반등은 low(0.5~0.75)를 사용하라. "
     "setup-v2의 missing-price-setup, rsi-chase, falling-knife는 참고 근거이며 "
-    "그 위반만으로 자동 거부하지 마라. 일봉·분봉·수급을 함께 판단하라. "
-    "signal.reason이 Hermes Hunter momentum reclaim이면 전일 setup보다 첫 1시간의 "
-    "상승·눌림·재돌파 유지력과 현재 손절 거리를 우선 검토하라. 기존 Hunter "
-    "approve는 참고일 뿐 최종 승인이 아니다. "
-    "필수 데이터 결손·임박 이벤트·갭·수량·현금·시간·Risk 차단은 이미 하드 "
-    "게이트이므로 우회할 수 없다. "
-    "한도 숫자만으로 승인하지 마라. "
-    "거부할 경우 허용 vetoCodes는 LIQUIDITY_TOO_THIN, MARKET_DIVERGENCE, "
+    "그 위반만으로 자동 거부하지 마라. "
+    "market.observedAt이 현재 판정 시각이다. 분봉이 observedAt까지 존재하면 "
+    "최신 데이터가 정상 제공된 것이므로 DATA_MISSING으로 오판하지 마라. "
+    "개장 초반(09:01~09:10)에는 previous5mAverageTradingValue가 null일 수 있다. "
+    "이때는 dailyAverage5mTradingValue와 recent5mAverageTradingValue를 비교해 "
+    "유동성을 평가하고, 직전 5분이 없다는 이유로 거부하지 마라. "
+    "signal.reason이 Hermes Hunter momentum reclaim이면 첫 1시간의 상승·눌림·"
+    "재돌파 유지력과 목표가 대비 손절 거리를 우선 검토하라. "
+    "거부(approved=false)는 실제 치명적 위험(거래대금 사실상 고갈·주문참여율 25% "
+    "초과, 명백한 장중 투매 붕괴, 필수 데이터 누락, 미반영 이벤트 위험)일 때만 "
+    "사용하라. 허용 vetoCodes는 LIQUIDITY_TOO_THIN, MARKET_DIVERGENCE, "
     "DATA_MISSING, EVENT_RISK뿐이다. RECLAIM_LOST는 signal.reason이 "
-    "Hermes Hunter momentum reclaim일 때만 허용한다. 일봉 setup-v2 실험 "
-    "신호에는 재돌파 유실을 거부 근거로 쓰지 마라. 수치 evidence 없이 "
-    "임의 저항선이나 막연한 힘 부족을 거부 근거로 쓰지 마라. "
+    "Hermes Hunter momentum reclaim일 때만 허용한다. "
     'JSON 한 개만 응답하라: {"approved": true 또는 false, '
+    '"conviction": "low"|"medium"|"high", "sizeMultiplier": 0.5~1.5, '
     '"rationale": "한국어 1~3문장", "vetoCodes": [], "evidence": {}}. '
     "직접적인 투자 권유와 수익 보장은 금지한다."
 )
 
 HERMES_MOMENTUM_SHADOW_PROMPT = (
-    "너는 장중 눌림 재돌파 Hunter의 비매매 검토자다. 제공된 JSON만 보고 "
-    "각 후보를 approve, watch, reject 중 하나로 분류하라. Hunter 신호와 "
-    "setup-v2.3 위반은 참고 근거일 뿐이며 주문을 만들거나 수익을 보장하지 마라. "
-    "시장 동조, 상승 후 눌림의 질, 재돌파 유지력, 거래대금 가속, 손절 거리를 "
-    "함께 검토하라. 도구를 호출하지 마라. JSON 한 개만 응답하라: "
+    "너는 장중 눌림 재돌파 Hunter의 퀀트 스카우터다. 제공된 JSON만 보고 "
+    "각 후보를 approve, watch, reject 중 하나로 분류하라. "
+    "시장 동조, 상승 후 눌림의 질, 재돌파 유지력, 거래대금 가속, 손익비(목표가/손절폭)를 "
+    "균형 있게 검토하고, 조건을 충족한 우량 돌파 후보는 적극적으로 approve하라. "
+    "도구를 호출하지 마라. JSON 한 개만 응답하라: "
     '{"decisions":[{"symbol":"종목코드","verdict":"approve|watch|reject",'
     '"rationale":"한국어 1~2문장"}]}'
 )
@@ -50,7 +59,7 @@ class HermesTradeAdvisor:
     def __init__(
         self,
         *,
-        analyzer: HermesAnalyzer,
+        analyzer: JsonAnalyzer,
         audit: PaperLedgerStore,
         symbol_names: Mapping[str, str],
     ) -> None:
@@ -113,6 +122,8 @@ class HermesTradeAdvisor:
                 "symbol": signal.symbol,
                 "side": signal.side.value,
                 "approved": advice.approved,
+                "conviction": advice.conviction,
+                "sizeMultiplier": str(advice.size_multiplier),
                 "rationale": advice.rationale,
                 "vetoCodes": list(advice.veto_codes),
                 "evidence": dict(advice.evidence or {}),
@@ -170,11 +181,14 @@ def hermes_market_review(
     minutes: Sequence[Candle],
     candidate: DailySetupCandidate | None = None,
     plan: ArmedTradePlan | None = None,
+    observed_at: datetime | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "daily": _compact_bars(daily, 30),
         "minutes": _compact_bars(minutes, 60),
     }
+    if observed_at is not None:
+        payload["observedAt"] = observed_at.isoformat()
     if candidate is not None:
         decision = candidate.decision
         flow = decision.flow_summary
@@ -205,7 +219,7 @@ def hermes_market_review(
             },
         }
     if plan is not None:
-        payload["plan"] = {
+        plan_payload: dict[str, object] = {
             "quantity": str(plan.quantity),
             "executionReference": str(plan.execution_reference),
             "entryPrice": str(plan.entry_price),
@@ -214,8 +228,13 @@ def hermes_market_review(
             "setups": [str(item) for item in plan.setups],
             "setupSession": plan.setup_session.isoformat(),
         }
+        if plan.target_price is not None:
+            plan_payload["targetPrice"] = str(plan.target_price)
+        if plan.max_hold_sessions is not None:
+            plan_payload["maxHoldSessions"] = plan.max_hold_sessions
+        payload["plan"] = plan_payload
         recent = tuple(minutes[-5:])
-        previous = tuple(minutes[-10:-5])
+        previous = tuple(minutes[-10:-5]) if len(minutes) >= 10 else ()
         if recent:
             recent_average = sum(
                 (bar.close_price * bar.volume for bar in recent), Decimal(0)
@@ -227,16 +246,35 @@ def hermes_market_review(
                 )
                 / len(previous)
                 if previous
-                else Decimal(0)
+                else None
             )
+            daily_avg_5m: Decimal | None = None
+            if daily:
+                latest_daily = daily[-1]
+                # Regular KRX session has ~78 five-minute bars (390 minutes)
+                daily_avg_5m = (
+                    latest_daily.close_price * latest_daily.volume / Decimal(78)
+                )
             order_notional = plan.entry_price * plan.quantity
             payload["liquidity"] = {
                 "sampleBars": len(recent),
                 "recent5mAverageTradingValue": str(recent_average),
-                "previous5mAverageTradingValue": str(previous_average),
+                "previous5mAverageTradingValue": (
+                    str(previous_average)
+                    if previous_average is not None
+                    else None
+                ),
+                "dailyAverage5mTradingValue": (
+                    str(daily_avg_5m) if daily_avg_5m is not None else None
+                ),
                 "tradingValueAcceleration": (
                     str(recent_average / previous_average)
-                    if previous_average > 0
+                    if previous_average is not None and previous_average > 0
+                    else None
+                ),
+                "recentVsDaily5mRatio": (
+                    str(recent_average / daily_avg_5m)
+                    if daily_avg_5m is not None and daily_avg_5m > 0
                     else None
                 ),
                 "orderNotional": str(order_notional),
@@ -270,12 +308,16 @@ def create_hermes_trade_advisor(
     audit: PaperLedgerStore,
     symbol_names: Mapping[str, str],
 ) -> HermesTradeAdvisor:
+    analyzer = build_analyzer_from_env(
+        system_prompt=HERMES_TRADE_PROMPT,
+        json_mode=True,
+        timeout_seconds=90,
+        max_tokens=512,
+        hermes_api_key=api_key,
+        hermes_base_url=base_url,
+    )
     return HermesTradeAdvisor(
-        analyzer=HermesAnalyzer(
-            api_key=api_key,
-            base_url=base_url,
-            system_prompt=HERMES_TRADE_PROMPT,
-        ),
+        analyzer=analyzer,
         audit=audit,
         symbol_names=symbol_names,
     )
@@ -321,11 +363,13 @@ def review_momentum_shadow_once(
             for item in candidates
         ],
     }
-    analyzer = HermesAnalyzer(
-        api_key=api_key,
-        base_url=base_url,
-        timeout_seconds=90,
+    analyzer = build_analyzer_from_env(
         system_prompt=HERMES_MOMENTUM_SHADOW_PROMPT,
+        json_mode=True,
+        timeout_seconds=90,
+        max_tokens=768,
+        hermes_api_key=api_key,
+        hermes_base_url=base_url,
     )
     started_at = datetime.now(UTC)
     usage = HermesAnalysis(content="")
@@ -422,15 +466,34 @@ def _parse_advice(
     evidence = value.get("evidence", {})
     if not isinstance(evidence, Mapping):
         raise TypeError("Hermes trade response evidence must be an object")
+    raw_conviction = str(value.get("conviction") or "medium").strip().lower()
+    conviction = (
+        raw_conviction if raw_conviction in {"low", "medium", "high"} else "medium"
+    )
+    size_multiplier = _parse_size_multiplier(value.get("sizeMultiplier"))
     return (
         TradeAdvice(
             approved=approved,
             rationale=rationale.strip()[:1000],
             veto_codes=unique_codes,
             evidence=dict(evidence),
+            conviction=conviction,
+            size_multiplier=size_multiplier,
         ),
         ignored_veto_codes,
     )
+
+
+def _parse_size_multiplier(raw: object) -> Decimal:
+    if raw is None or isinstance(raw, bool):
+        return Decimal("1.0")
+    try:
+        parsed = Decimal(str(raw))
+    except InvalidOperation:
+        return Decimal("1.0")
+    if not parsed.is_finite():
+        return Decimal("1.0")
+    return min(max(parsed, Decimal("0.5")), Decimal("1.5"))
 
 
 def _parse_momentum_shadow_advice(

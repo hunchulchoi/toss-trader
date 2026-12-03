@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 from toss_trader.cycle import HERMES_EXPERIMENTAL_SIZING_POLICY
 from toss_trader.models import Candle
 from toss_trader.setup_screening import (
-    DEFAULT_POSITION_SIZING_POLICY,
     SetupDecision,
     SetupType,
     ValuationTier,
@@ -103,6 +102,22 @@ class GapChaseShadowFixtureTest(unittest.TestCase):
             Decimal(expected["gapRate"]),
         )
 
+        from toss_trader.setup_screening import PositionSizingPolicy
+
+        v23_rule = PositionSizingPolicy(
+            per_trade_risk_rate=Decimal("0.005"),
+            max_open_heat_rate=Decimal("0.02"),
+            max_cluster_heat_rate=Decimal("0.01"),
+            atr_stop_multiple=Decimal("1.5"),
+            min_lot_risk_tolerance=Decimal("1.0"),
+        )
+        v23_hermes = PositionSizingPolicy(
+            per_trade_risk_rate=Decimal("0.02"),
+            max_open_heat_rate=Decimal("0.06"),
+            max_cluster_heat_rate=Decimal("0.06"),
+            atr_stop_multiple=Decimal("1.5"),
+            min_lot_risk_tolerance=Decimal("1.0"),
+        )
         hermes_sizing = position_size_reference(
             symbol=candidate.symbol,
             equity=Decimal(1_000_000),
@@ -112,7 +127,7 @@ class GapChaseShadowFixtureTest(unittest.TestCase):
             available_cash=Decimal(1_000_000),
             current_open_heat=Decimal(0),
             current_cluster_heat=Decimal(0),
-            policy=HERMES_EXPERIMENTAL_SIZING_POLICY,
+            policy=v23_hermes,
             slippage=ADVERSE_SLIPPAGE,
         )
         rule_sizing = position_size_reference(
@@ -124,7 +139,7 @@ class GapChaseShadowFixtureTest(unittest.TestCase):
             available_cash=Decimal(1_000_000),
             current_open_heat=Decimal(0),
             current_cluster_heat=Decimal(0),
-            policy=DEFAULT_POSITION_SIZING_POLICY,
+            policy=v23_rule,
             slippage=ADVERSE_SLIPPAGE,
         )
         self.assertEqual(hermes_sizing.quantity, Decimal(1))

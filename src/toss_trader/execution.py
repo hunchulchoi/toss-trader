@@ -24,6 +24,9 @@ class TradeAdvice:
     rationale: str
     veto_codes: tuple[str, ...] = ()
     evidence: Mapping[str, object] | None = None
+    conviction: str = "medium"
+    size_multiplier: Decimal = Decimal("1.0")
+    target_r_multiple: Decimal | None = None
 
 
 HERMES_HUNTER_SIGNAL_REASON = "hermes Hunter momentum reclaim"
@@ -80,7 +83,7 @@ class PaperTradingService:
 
     def open_v2_heat(self) -> Decimal:
         return sum(
-            (plan.planned_heat for plan in self.v2_position_plans().values()),
+            (plan.current_open_heat for plan in self.v2_position_plans().values()),
             start=Decimal(0),
         )
 
@@ -89,7 +92,7 @@ class PaperTradingService:
             raise ValueError("cluster_id must not be empty")
         return sum(
             (
-                plan.planned_heat
+                plan.current_open_heat
                 for plan in self.v2_position_plans().values()
                 if plan.cluster_id == cluster_id
             ),
@@ -98,6 +101,19 @@ class PaperTradingService:
 
     def store_v2_position_plan(self, plan: V2PositionPlan) -> None:
         self._ledger.upsert_v2_position_plan(plan)
+
+    def update_v2_position_plan_tracking(
+        self,
+        symbol: str,
+        *,
+        high_water_mark: Decimal,
+        trailing_stop_price: Decimal | None,
+    ) -> None:
+        self._ledger.update_v2_position_plan_tracking(
+            symbol,
+            high_water_mark=high_water_mark,
+            trailing_stop_price=trailing_stop_price,
+        )
 
     def mark_v2_exit_pending(
         self, symbol: str, *, reason: str, triggered_at: datetime
@@ -147,14 +163,31 @@ class PaperTradingService:
             if not preflight.approved:
                 decision = preflight
         if self._advisor is not None and decision is None:
+            # Deterministic protective SELL exits and Hunter entries are advisory-only
+            # so LLM latency/outages never block stop-loss or take-profit execution.
+            advisory_only = signal.side is Side.SELL or (
+                signal.side is Side.BUY
+                and signal.reason == HERMES_HUNTER_SIGNAL_REASON
+            )
             try:
                 advice = self._advisor.advise(
                     signal, context, review=market_review
                 )
-                advisory_only = (
-                    signal.side is Side.BUY
-                    and signal.reason == HERMES_HUNTER_SIGNAL_REASON
-                )
+                if (
+                    advice.approved
+                    and signal.side is Side.BUY
+                    and advice.size_multiplier != Decimal("1.0")
+                ):
+                    scaled_qty = _scaled_buy_quantity(
+                        signal=signal,
+                        multiplier=advice.size_multiplier,
+                        available_cash=cash,
+                        max_order_notional=RiskLimits().max_order_notional,
+                    )
+                    if scaled_qty != signal.quantity:
+                        signal = replace(signal, quantity=scaled_qty)
+                        costs = self._ledger.estimate_costs(signal)
+                        context = replace(context, available_cash=cash - costs.total)
                 context = replace(
                     context,
                     advisor_status=(
@@ -168,10 +201,7 @@ class PaperTradingService:
                 context = replace(
                     context,
                     advisor_status=(
-                        "advisory-unavailable"
-                        if signal.side is Side.BUY
-                        and signal.reason == HERMES_HUNTER_SIGNAL_REASON
-                        else "unavailable"
+                        "advisory-unavailable" if advisory_only else "unavailable"
                     ),
                 )
         if decision is None:
@@ -190,3 +220,23 @@ class PaperTradingService:
             fill=fill,
             decision_id=decision_id,
         )
+
+
+def _scaled_buy_quantity(
+    *,
+    signal: TradeSignal,
+    multiplier: Decimal,
+    available_cash: Decimal,
+    max_order_notional: Decimal,
+) -> Decimal:
+    clamped = min(max(multiplier, Decimal("0.5")), Decimal("1.5"))
+    candidate = (signal.quantity * clamped).to_integral_value(rounding="ROUND_FLOOR")
+    candidate = max(candidate, Decimal(1))
+    max_by_notional = (
+        max_order_notional / signal.reference_price
+    ).to_integral_value(rounding="ROUND_FLOOR")
+    max_by_cash = (
+        available_cash / (signal.reference_price * Decimal("1.001"))
+    ).to_integral_value(rounding="ROUND_FLOOR")
+    bounded = min(candidate, max_by_notional, max_by_cash)
+    return bounded if bounded >= Decimal(1) else signal.quantity

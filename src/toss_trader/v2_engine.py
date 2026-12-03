@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .models import Candle
+from .models import Candle, V2PositionPlan
 from .setup_screening import (
     DEFAULT_POSITION_SIZING_POLICY,
     PositionSizeReference,
@@ -21,12 +22,18 @@ from .setup_screening import (
 )
 
 SEOUL = ZoneInfo("Asia/Seoul")
-GAP_UP_THRESHOLD = Decimal("0.03")
+GAP_UP_THRESHOLD = Decimal("0.04")
 ADVERSE_SLIPPAGE = SlippageAssumption(
     entry_rate=Decimal("0.0005"),
     exit_rate=Decimal("0.0005"),
 )
 ATR_PERIOD = 14
+BREAKEVEN_BUFFER = Decimal("1.003")
+BREAKEVEN_TRIGGER_R = Decimal("1.0")
+TRAILING_TRIGGER_R = Decimal("1.5")
+TRAILING_ATR_MULTIPLE = Decimal("1.2")
+TRAILING_MIN_PCT = Decimal("0.03")
+DEFAULT_LEGACY_OVERSOLD_MAX_HOLD = 15
 # Toss labels minute candles by their completion time. The 09:00-09:01 bar is
 # therefore timestamped 09:01, not at the regular-session open.
 COMPLETED_ONE_MINUTE_OFFSET = timedelta(minutes=1)
@@ -55,6 +62,9 @@ class ArmedTradePlan:
     setup_session: date
     ma50: Decimal
     signal_close: Decimal
+    target_price: Decimal | None = None
+    atr14: Decimal | None = None
+    max_hold_sessions: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +174,11 @@ def arm_candidate(
         )
     entry_price = execution_reference * (Decimal(1) + ADVERSE_SLIPPAGE.entry_rate)
     stop_price = execution_reference - sizing.effective_stop_distance
+    target_price, max_hold_sessions = default_exit_targets(
+        candidate.decision.setups,
+        entry_price=entry_price,
+        stop_price=stop_price,
+    )
     return CandidateDecision(
         armed=True,
         reason="setup-v2:armed",
@@ -178,8 +193,33 @@ def arm_candidate(
             setup_session=candidate.signal_session,
             ma50=candidate.ma50,
             signal_close=candidate.close_price,
+            target_price=target_price,
+            atr14=candidate.atr14,
+            max_hold_sessions=max_hold_sessions,
         ),
     )
+
+
+def default_exit_targets(
+    setups: Sequence[SetupType | str],
+    *,
+    entry_price: Decimal,
+    stop_price: Decimal,
+) -> tuple[Decimal, int]:
+    """Return default (target_price, max_hold_sessions) by setup archetype."""
+    risk = entry_price - stop_price
+    if risk <= 0:
+        raise ValueError("entry_price must exceed stop_price")
+    names = {str(item) for item in setups}
+    if "breakout" in names:
+        r_multiple, max_hold = Decimal("2.5"), 20
+    elif str(SetupType.PULLBACK) in names:
+        r_multiple, max_hold = Decimal("2.0"), 20
+    elif str(SetupType.OVERSOLD_REVERSAL) in names:
+        r_multiple, max_hold = Decimal("1.8"), 12
+    else:
+        r_multiple, max_hold = Decimal("2.0"), 15
+    return entry_price + risk * r_multiple, max_hold
 
 
 def stop_touched(*, bar_low: Decimal, stop_price: Decimal) -> bool:
@@ -188,12 +228,95 @@ def stop_touched(*, bar_low: Decimal, stop_price: Decimal) -> bool:
     return bar_low <= stop_price
 
 
-def pullback_invalidated(plan: ArmedTradePlan, *, close_price: Decimal) -> bool:
+def target_touched(*, bar_high: Decimal, target_price: Decimal) -> bool:
+    if min(bar_high, target_price) <= 0:
+        raise ValueError("bar_high and target_price must be positive")
+    return bar_high >= target_price
+
+
+def ratchet_position_plan(
+    plan: V2PositionPlan, *, bars: Sequence[Candle]
+) -> V2PositionPlan:
+    """Advance high-water mark and ratchet trailing stop upward (never down).
+
+    - At +1.0R: locks breakeven stop (entry * 1.003 to cover KRX fees/tax),
+      dropping `plan.current_open_heat` to 0.
+    - At +1.5R+: trails below high-water mark by max(1.2 * ATR14, 3% of HWM).
+    """
+    if not bars:
+        return plan
+    observed_high = max(bar.high_price for bar in bars)
+    prior_hwm = plan.high_water_mark or plan.entry_price
+    new_hwm = max(prior_hwm, observed_high)
+    risk = plan.entry_price - plan.stop_price
+    new_trailing = plan.trailing_stop_price
+
+    if new_hwm >= plan.entry_price + risk * BREAKEVEN_TRIGGER_R:
+        breakeven = plan.entry_price * BREAKEVEN_BUFFER
+        new_trailing = (
+            max(new_trailing, breakeven) if new_trailing is not None else breakeven
+        )
+
+    if new_hwm >= plan.entry_price + risk * TRAILING_TRIGGER_R:
+        atr_band = (
+            plan.atr14 * TRAILING_ATR_MULTIPLE
+            if plan.atr14 is not None
+            else risk
+        )
+        pct_band = new_hwm * TRAILING_MIN_PCT
+        trail_candidate = new_hwm - max(atr_band, pct_band)
+        if trail_candidate > 0:
+            new_trailing = (
+                max(new_trailing, trail_candidate)
+                if new_trailing is not None
+                else trail_candidate
+            )
+
+    if new_hwm == plan.high_water_mark and new_trailing == plan.trailing_stop_price:
+        return plan
+    return replace(
+        plan,
+        high_water_mark=new_hwm,
+        trailing_stop_price=new_trailing,
+    )
+
+
+def time_stop_triggered(
+    plan: V2PositionPlan,
+    *,
+    elapsed_sessions: int,
+    latest_close: Decimal,
+) -> bool:
+    """Exit stagnant positions held past max_hold_sessions without reaching +1R."""
+    if elapsed_sessions <= 0 or latest_close <= 0:
+        return False
+    max_hold = plan.max_hold_sessions
+    if max_hold is None:
+        if str(SetupType.OVERSOLD_REVERSAL) in plan.setups:
+            max_hold = DEFAULT_LEGACY_OVERSOLD_MAX_HOLD
+        else:
+            return False
+    if elapsed_sessions < max_hold:
+        return False
+    risk = plan.entry_price - plan.stop_price
+    # Only time-stop stagnant positions; let strong winners (>= +1R) ride trailing stop
+    return latest_close < plan.entry_price + risk
+
+
+def pullback_invalidated(
+    plan: ArmedTradePlan,
+    *,
+    close_price: Decimal,
+    current_ma50: Decimal | None = None,
+) -> bool:
     if close_price <= 0:
         raise ValueError("close_price must be positive")
     if SetupType.PULLBACK not in plan.setups:
         return False
-    return close_price < plan.ma50
+    reference_ma50 = (
+        max(plan.ma50, current_ma50) if current_ma50 is not None else plan.ma50
+    )
+    return close_price < reference_ma50
 
 
 def wilder_atr(candles: list[Candle], period: int = ATR_PERIOD) -> Decimal:

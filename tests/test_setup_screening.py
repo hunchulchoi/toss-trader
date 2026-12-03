@@ -483,7 +483,7 @@ class SetupScreeningTest(unittest.TestCase):
                 dataset="events",
                 start=date(2026, 8, 1),
                 end=date(2026, 8, 18),
-                completed_at="2026-08-18T01:00:00+00:00",
+                completed_at="2026-08-12T01:00:00+00:00",
                 source="opendart:list",
                 row_count=1,
             )
@@ -555,7 +555,7 @@ class SetupScreeningTest(unittest.TestCase):
                 dataset="events",
                 start=date(2026, 8, 1),
                 end=date(2026, 8, 18),
-                completed_at="2026-08-18T01:00:00+00:00",
+                completed_at="2026-08-12T01:00:00+00:00",
                 source="opendart:list",
                 row_count=1,
             )
@@ -575,8 +575,8 @@ class SetupScreeningTest(unittest.TestCase):
             repository.close()
 
             context = OfficialSetupContextFactory(path)(
-                "005930", date(2026, 8, 18),
-                datetime(2026, 8, 18, 15, 0, tzinfo=SEOUL), False,
+                "005930", date(2026, 8, 12),
+                datetime(2026, 8, 12, 15, 0, tzinfo=SEOUL), False,
             )
 
             self.assertTrue(context.event_imminent)
@@ -584,6 +584,17 @@ class SetupScreeningTest(unittest.TestCase):
             self.assertEqual(
                 context.event_gate.status,
                 EventGateStatus.PREANNOUNCED_UNKNOWN,
+            )
+
+            expired = OfficialSetupContextFactory(path)(
+                "005930", date(2026, 8, 18),
+                datetime(2026, 8, 18, 15, 0, tzinfo=SEOUL), False,
+            )
+            self.assertFalse(expired.event_imminent)
+            assert expired.event_gate is not None
+            self.assertEqual(
+                expired.event_gate.status,
+                EventGateStatus.EXPIRED_UNRESOLVED,
             )
 
     def test_fails_closed_when_manual_safety_checks_are_missing(self) -> None:
@@ -652,9 +663,9 @@ class PositionSizingTest(unittest.TestCase):
         )
 
         self.assertTrue(result.approved)
-        self.assertEqual(result.quantity, Decimal(11))
-        self.assertEqual(result.executable_notional, Decimal(110000))
-        self.assertLessEqual(result.planned_heat, Decimal(5000))
+        self.assertEqual(result.quantity, Decimal(33))
+        self.assertEqual(result.executable_notional, Decimal(330000))
+        self.assertLessEqual(result.planned_heat, Decimal(15000))
         self.assertIn("per-trade-risk", result.limiting_factors)
 
     def test_blocks_when_open_or_cluster_heat_is_exhausted(self) -> None:
@@ -668,13 +679,13 @@ class PositionSizingTest(unittest.TestCase):
         }
         open_blocked = position_size_reference(
             **common,
-            current_open_heat=Decimal(20000),
+            current_open_heat=Decimal(60000),
             current_cluster_heat=Decimal(0),
         )
         cluster_blocked = position_size_reference(
             **common,
             current_open_heat=Decimal(0),
-            current_cluster_heat=Decimal(10000),
+            current_cluster_heat=Decimal(30000),
         )
 
         self.assertFalse(open_blocked.approved)
@@ -693,7 +704,7 @@ class PositionSizingTest(unittest.TestCase):
             "current_cluster_heat": Decimal(0),
         }
         structural = position_size_reference(**common, atr=Decimal(100))
-        atr_limited = position_size_reference(**common, atr=Decimal(400))
+        atr_limited = position_size_reference(**common, atr=Decimal(600))
 
         self.assertEqual(structural.effective_stop_distance, Decimal(400))
         self.assertEqual(atr_limited.effective_stop_distance, Decimal(600))

@@ -231,7 +231,7 @@ class V2EngineTest(unittest.TestCase):
             history, context=approved_context(history[-1])
         )
 
-        decision = arm(candidate, current_open_heat=Decimal(20_000))
+        decision = arm(candidate, current_open_heat=Decimal(60_000))
 
         self.assertFalse(decision.armed)
         self.assertEqual(decision.reason, "setup-v2:violation:below-one-lot")
@@ -240,21 +240,22 @@ class V2EngineTest(unittest.TestCase):
         self.assertIn("below-one-lot", decision.detail["limitingFactors"])
         self.assertEqual(decision.detail["quantity"], "0")
 
-    def test_hermes_policy_allows_two_percent_risk_without_changing_default(self) -> None:
+    def test_hermes_policy_allows_higher_risk_without_changing_default(self) -> None:
         history = pullback_candles()
         candidate = build_daily_candidate(
             history, context=approved_context(history[-1])
         )
         candidate = replace(
             candidate,
-            close_price=Decimal(100000),
-            setup_low=Decimal(90000),
-            atr14=Decimal(10000),
+            close_price=Decimal(250000),
+            setup_low=Decimal(225000),
+            atr14=Decimal(25000),
         )
         hermes_policy = PositionSizingPolicy(
-            per_trade_risk_rate=Decimal("0.02"),
-            max_open_heat_rate=Decimal("0.06"),
+            per_trade_risk_rate=Decimal("0.03"),
+            max_open_heat_rate=Decimal("0.12"),
             max_cluster_heat_rate=Decimal("0.06"),
+            atr_stop_multiple=Decimal("1.0"),
         )
 
         rule = arm(candidate)
@@ -265,8 +266,8 @@ class V2EngineTest(unittest.TestCase):
         self.assertTrue(hermes.armed)
         assert hermes.plan is not None
         self.assertEqual(hermes.plan.quantity, Decimal(1))
-        self.assertGreater(hermes.plan.planned_heat, Decimal(5000))
-        self.assertLessEqual(hermes.plan.planned_heat, Decimal(20000))
+        self.assertGreater(hermes.plan.planned_heat, Decimal(22500))
+        self.assertLessEqual(hermes.plan.planned_heat, Decimal(30000))
 
     def test_arm_rejects_daily_bar_naive_time_and_timestamp_mismatch(self) -> None:
         history = pullback_candles()

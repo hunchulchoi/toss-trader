@@ -21,10 +21,22 @@ PAPER_MCP_URL = os.environ.get(
     "TOSS_PAPER_MCP_URL", "http://toss-trader-paper-mcp:8090/panel-mcp"
 )
 
+ANTHROPIC_API_URL = os.environ.get(
+    "ANTHROPIC_API_URL", "https://api.anthropic.com/v1/messages"
+)
+GEMINI_API_BASE_URL = os.environ.get(
+    "GEMINI_API_BASE_URL", "https://generativelanguage.googleapis.com"
+).rstrip("/")
+ANTHROPIC_PANEL_MODEL = os.environ.get("ANTHROPIC_PANEL_MODEL", "claude-sonnet-5-5")
+GEMINI_PANEL_PRO_MODEL = os.environ.get("GEMINI_PANEL_PRO_MODEL", "gemini-2.5-pro")
+GEMINI_PANEL_FLASH_MODEL = os.environ.get("GEMINI_PANEL_FLASH_MODEL", "gemini-2.5-flash")
+
 ROLES = {
     "gpt": {
         "role": "quant analyst",
-        "model": "cursor-grok-4.6-high-fast",
+        "provider": "anthropic",
+        "model": ANTHROPIC_PANEL_MODEL,
+        "legacy_model": "cursor-grok-4.6-high-fast",
         "instruction": (
             "수익률·체결·신호·후보 funnel을 정량 분석하라. 비교 가능한 수치와 "
             "데이터 한계를 구분하고, 제공되지 않은 값을 추정하지 마라. 오늘 근거로 "
@@ -33,7 +45,9 @@ ROLES = {
     },
     "grok": {
         "role": "skeptic / anomaly detector",
-        "model": "cursor-grok-4.6-high-fast",
+        "provider": "gemini",
+        "model": GEMINI_PANEL_PRO_MODEL,
+        "legacy_model": "cursor-grok-4.6-high-fast",
         "instruction": (
             "이상치·장부 불일치·PIT/미래참조·데이터 누락·운영 실패 가능성을 "
             "공격적으로 찾되, JSON에 없는 사실은 만들지 마라. 다른 개선안의 "
@@ -42,7 +56,9 @@ ROLES = {
     },
     "gemini": {
         "role": "Risk Manager",
-        "model": "gemini-3.7-flash-high",
+        "provider": "gemini",
+        "model": GEMINI_PANEL_FLASH_MODEL,
+        "legacy_model": "gemini-3.7-flash-high",
         "instruction": (
             "노출·현금·손실·거절 사유·체결 및 시스템 위험을 평가하라. "
             "universe membership과 주문 실행 Risk를 혼동하지 마라. 개선안의 "
@@ -121,8 +137,188 @@ def _post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _direct_anthropic_call(
+    *,
+    api_key: str,
+    model: str,
+    prompt: str,
+    role: str,
+    content_limit: int = 5000,
+    max_tokens: int = 2048,
+) -> dict[str, Any]:
+    started_at = datetime.now(UTC)
+    body = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    request = urllib.request.Request(
+        ANTHROPIC_API_URL,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            payload = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"anthropic panel call failed (HTTP {error.code})") from error
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError("anthropic panel call failed") from error
+    finished_at = datetime.now(UTC)
+    blocks = payload.get("content") if isinstance(payload, dict) else None
+    if not isinstance(blocks, list):
+        raise TypeError("anthropic panel call returned invalid content")
+    text = "\n".join(
+        str(block.get("text", ""))
+        for block in blocks
+        if isinstance(block, dict) and block.get("type") == "text"
+    ).strip()
+    if not text:
+        raise RuntimeError("anthropic panel call returned empty content")
+    usage = payload.get("usage") if isinstance(payload, dict) else {}
+    usage = usage if isinstance(usage, dict) else {}
+    prompt_tokens = _token(usage, "input_tokens", "inputTokens")
+    completion_tokens = _token(usage, "output_tokens", "outputTokens")
+    return {
+        "role": role,
+        "provider": "anthropic",
+        "model": str(payload.get("model") or model),
+        "content": text[:content_limit],
+        "startedAt": started_at.isoformat(),
+        "finishedAt": finished_at.isoformat(),
+        "promptTokens": prompt_tokens,
+        "completionTokens": completion_tokens,
+        "totalTokens": prompt_tokens + completion_tokens,
+        "cacheReadTokens": _token(usage, "cache_read_input_tokens"),
+        "cacheWriteTokens": _token(usage, "cache_creation_input_tokens"),
+    }
+
+
+def _direct_gemini_call(
+    *,
+    api_key: str,
+    model: str,
+    prompt: str,
+    role: str,
+    content_limit: int = 5000,
+    max_tokens: int = 2048,
+) -> dict[str, Any]:
+    started_at = datetime.now(UTC)
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
+    }
+    request = urllib.request.Request(
+        f"{GEMINI_API_BASE_URL}/v1beta/models/{model}:generateContent",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            payload = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"gemini panel call failed (HTTP {error.code})") from error
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError("gemini panel call failed") from error
+    finished_at = datetime.now(UTC)
+    candidates = payload.get("candidates") if isinstance(payload, dict) else None
+    if not isinstance(candidates, list) or not candidates:
+        raise RuntimeError("gemini panel call returned no candidates")
+    parts = (
+        candidates[0].get("content", {}).get("parts", [])
+        if isinstance(candidates[0], dict)
+        else []
+    )
+    text = "\n".join(
+        str(part.get("text", ""))
+        for part in parts
+        if isinstance(part, dict) and part.get("text")
+    ).strip()
+    if not text:
+        raise RuntimeError("gemini panel call returned empty content")
+    usage = payload.get("usageMetadata") if isinstance(payload, dict) else {}
+    usage = usage if isinstance(usage, dict) else {}
+    prompt_tokens = _token(usage, "promptTokenCount")
+    completion_tokens = _token(usage, "candidatesTokenCount")
+    return {
+        "role": role,
+        "provider": "gemini",
+        "model": model,
+        "content": text[:content_limit],
+        "startedAt": started_at.isoformat(),
+        "finishedAt": finished_at.isoformat(),
+        "promptTokens": prompt_tokens,
+        "completionTokens": completion_tokens,
+        "totalTokens": max(
+            _token(usage, "totalTokenCount"), prompt_tokens + completion_tokens
+        ),
+        "cacheReadTokens": _token(usage, "cachedContentTokenCount"),
+        "cacheWriteTokens": 0,
+    }
+
+
 def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
     spec = ROLES[name]
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    preferred = str(spec.get("provider") or "anthropic")
+    if preferred == "anthropic" and len(anthropic_key) >= 16:
+        try:
+            return _direct_anthropic_call(
+                api_key=anthropic_key,
+                model=str(spec["model"]),
+                prompt=prompt,
+                role=str(spec["role"]),
+            )
+        except RuntimeError:
+            if len(gemini_key) >= 16:
+                return _direct_gemini_call(
+                    api_key=gemini_key,
+                    model=GEMINI_PANEL_PRO_MODEL,
+                    prompt=prompt,
+                    role=str(spec["role"]),
+                )
+            raise
+    if preferred == "gemini" and len(gemini_key) >= 16:
+        try:
+            return _direct_gemini_call(
+                api_key=gemini_key,
+                model=str(spec["model"]),
+                prompt=prompt,
+                role=str(spec["role"]),
+            )
+        except RuntimeError:
+            if len(anthropic_key) >= 16:
+                return _direct_anthropic_call(
+                    api_key=anthropic_key,
+                    model=ANTHROPIC_PANEL_MODEL,
+                    prompt=prompt,
+                    role=str(spec["role"]),
+                )
+            raise
+    if len(anthropic_key) >= 16:
+        return _direct_anthropic_call(
+            api_key=anthropic_key,
+            model=ANTHROPIC_PANEL_MODEL,
+            prompt=prompt,
+            role=str(spec["role"]),
+        )
+    if len(gemini_key) >= 16:
+        return _direct_gemini_call(
+            api_key=gemini_key,
+            model=GEMINI_PANEL_PRO_MODEL,
+            prompt=prompt,
+            role=str(spec["role"]),
+        )
     started_at = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix=f"toss-panel-{name}-") as temp_dir:
         cursor_dir = Path(temp_dir) / ".cursor"
@@ -141,7 +337,7 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
                 "--workspace",
                 temp_dir,
                 "--model",
-                str(spec["model"]),
+                str(spec.get("legacy_model") or spec["model"]),
                 "--output-format",
                 "json",
                 prompt,
@@ -363,6 +559,44 @@ def _hourly_call(context: dict[str, Any], *, panel_id: str) -> dict[str, Any]:
 def _hermes_prompt_call(
     prompt: str, *, content_limit: int = 3800
 ) -> dict[str, Any]:
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if len(anthropic_key) >= 16:
+        try:
+            opinion = _direct_anthropic_call(
+                api_key=anthropic_key,
+                model=ANTHROPIC_PANEL_MODEL,
+                prompt=prompt,
+                role="final judge",
+                content_limit=content_limit,
+                max_tokens=3072,
+            )
+            opinion["stage"] = "judge:hermes"
+            return opinion
+        except RuntimeError:
+            if len(gemini_key) >= 16:
+                opinion = _direct_gemini_call(
+                    api_key=gemini_key,
+                    model=GEMINI_PANEL_PRO_MODEL,
+                    prompt=prompt,
+                    role="final judge",
+                    content_limit=content_limit,
+                    max_tokens=3072,
+                )
+                opinion["stage"] = "judge:hermes"
+                return opinion
+            raise
+    if len(gemini_key) >= 16:
+        opinion = _direct_gemini_call(
+            api_key=gemini_key,
+            model=GEMINI_PANEL_PRO_MODEL,
+            prompt=prompt,
+            role="final judge",
+            content_limit=content_limit,
+            max_tokens=3072,
+        )
+        opinion["stage"] = "judge:hermes"
+        return opinion
     started_at = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix="toss-panel-") as temp_dir:
         usage_path = Path(temp_dir) / "usage.json"

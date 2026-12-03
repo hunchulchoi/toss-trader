@@ -1,5 +1,42 @@
 # Architecture Decisions
 
+## ADR-017 Toss Trader v3 active strategy, smart exits, dynamic heat, and direct Anthropic/Gemini LLM engine
+
+Status: accepted 2026-12-03
+
+- Add full exit lifecycle (`target_price`, `trailing_stop_price`,
+  `high_water_mark`, `atr14`, `max_hold_sessions`) to `V2PositionPlan` and
+  `paper_v2_position_plans` (SQLite + PostgreSQL backward-compatible columns).
+  Lock breakeven (+0.3% buffer) at +1.0R, trail below high-water mark at +1.5R+
+  by `max(1.2 * ATR14, 3% * HWM)`, execute `take-profit` at target, use rolling
+  `max(entry_ma50, current_ma50)` for pullback exits, and exit stagnant
+  positions via `time-stop`.
+- Compute `open_v2_heat` and `cluster_v2_heat` dynamically from
+  `plan.current_open_heat`: once trailing stop reaches or exceeds `entry_price`,
+  remaining open risk drops to `0`, preventing profitable holdings from
+  permanently deadlocking the portfolio heat budget.
+- Make deterministic protective `SELL` exits advisory-only so LLM timeouts or
+  rejections can never block stop-loss or take-profit execution.
+- Calibrate entry sizing and setups for a KRW 1,000,000 paper portfolio:
+  Rule `1.5% / 6% / 3% / 1.0x ATR` and Hermes `3% / 12% / 6% / 1.0x ATR` with a
+  `1.5x` single-lot risk tolerance guard; add `SetupType.BREAKOUT` (20-day high
+  with 1.3x volume); promote `RSI <= 40` oversold confirmation and intraday
+  3-bar reclaim entries; widen daily arm window to 09:01–11:30 KST and Hunter
+  entry window to 10:01–14:00 KST; stop blocking on benign IR (`기업설명회`) or
+  expired unresolved preannouncements.
+- Fix non-consecutive PIT flow gaps in `summarize_flow` (return `None` instead
+  of raising `ValueError`), allow 2 auth retries on `TossClient` 401
+  `token-revoked`, and allow n8n intraday workflow to forward valid shared
+  snapshots to Hermes even on Rule `partial_failure`.
+- Add direct stdlib `AnthropicAnalyzer` (`claude-sonnet-5-5` /
+  `claude-haiku-5-5`) and `GeminiAnalyzer` (`gemini-2.5-flash` /
+  `gemini-2.5-pro`) with automatic `MultiProviderAnalyzer` fallback using
+  Infisical `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`. Redesign
+  `HermesTradeAdvisor` as an active portfolio manager returning conviction and
+  `sizeMultiplier` (`0.5`–`1.5`) with accurate `observedAt` and D-1 5m liquidity
+  baseline, and switch `hermes-panel-runner.py` to direct Anthropic/Gemini APIs.
+- Keep `TRADING_ENABLED=false` (paper-only); live trading remains disabled.
+
 ## ADR-016 Scope RECLAIM_LOST to Hunter signals
 
 Status: accepted 2026-08-26

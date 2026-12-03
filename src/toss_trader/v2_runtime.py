@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from .models import Candle
@@ -79,6 +80,23 @@ class OfficialV2CycleStrategy:
             if candle.timestamp.astimezone(SEOUL).date() < today
         ]
         return completed[-1] if completed else None
+
+    def current_ma50(self, symbol: str, *, now: datetime) -> Decimal | None:
+        bars = self.completed_daily_bars(symbol, now=now, limit=50)
+        if len(bars) < 50:
+            return None
+        return sum((bar.close_price for bar in bars), start=Decimal(0)) / Decimal(50)
+
+    def sessions_elapsed_since(
+        self, symbol: str, *, opened_date: date, now: datetime
+    ) -> int:
+        today = now.astimezone(SEOUL).date()
+        candles = self._repository.latest_candles(symbol, "1d", limit=120)
+        return sum(
+            1
+            for candle in candles
+            if opened_date < candle.timestamp.astimezone(SEOUL).date() < today
+        )
 
     def cluster_id(self, symbol: str) -> str:
         clusters = self._repository.symbol_clusters([symbol])

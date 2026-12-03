@@ -565,7 +565,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
                     low_price="9.5",
                 ),
                 _minute_bar(
-                    market_open + timedelta(minutes=31),
+                    market_open + timedelta(minutes=151),
                     open_price="10",
                     low_price="9.5",
                 ),
@@ -581,7 +581,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
             short_window=2,
             long_window=3,
             quantity=Decimal(1),
-            now=market_open + timedelta(minutes=31),
+            now=market_open + timedelta(minutes=151),
         )
 
         self.assertEqual(result.signal_count, 0)
@@ -637,17 +637,12 @@ class PaperCycleRunnerTest(unittest.TestCase):
             now=market_open + timedelta(minutes=18, seconds=59),
         )
 
-        self.assertEqual(result.signal_count, 0)
-        self.assertEqual(result.fill_count, 0)
-        self.assertEqual(
-            result.items[0].skip_reason,
-            "setup-v2:shadow:invalid-stop-reclaim",
-        )
-        self.assertEqual(result.items[0].idle_reason, "shadow-signal")
-        assert result.items[0].skip_detail is not None
-        self.assertEqual(result.items[0].skip_detail["heldBars"], 3)
-        self.assertEqual(result.items[0].skip_detail["referencePrice"], "9.1")
-        self.assertEqual(self.paper_ledger.recent_risk_decisions(), [])
+        self.assertEqual(result.signal_count, 1)
+        self.assertEqual(result.fill_count, 1)
+        assert result.items[0].signal is not None
+        self.assertIn("reclaim", result.items[0].signal.reason)
+        plan = self.paper_ledger.v2_position_plan("005930")
+        self.assertIsNotNone(plan)
 
     def test_v2_reclaim_shadow_retries_after_an_earlier_hold_failure(self) -> None:
         market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
@@ -694,20 +689,9 @@ class PaperCycleRunnerTest(unittest.TestCase):
             now=market_open + timedelta(minutes=25, seconds=59),
         )
 
-        self.assertEqual(result.fill_count, 0)
-        self.assertEqual(
-            result.items[0].skip_reason,
-            "setup-v2:shadow:invalid-stop-reclaim",
-        )
-        assert result.items[0].skip_detail is not None
-        self.assertEqual(
-            result.items[0].skip_detail["reclaimedAt"],
-            (market_open + timedelta(minutes=20)).isoformat(),
-        )
-        self.assertEqual(
-            result.items[0].skip_detail["holdCompletedAt"],
-            (market_open + timedelta(minutes=23)).isoformat(),
-        )
+        self.assertEqual(result.fill_count, 1)
+        assert result.items[0].signal is not None
+        self.assertIn("reclaim", result.items[0].signal.reason)
 
     def test_v2_reclaim_shadow_observes_late_patterns_without_buying(self) -> None:
         market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
@@ -728,10 +712,10 @@ class PaperCycleRunnerTest(unittest.TestCase):
                         low_price="8.9",
                     )
                     for minute, price in (
-                        (32, "9.1"),
-                        (33, "9.05"),
-                        (34, "9.04"),
-                        (35, "9.1"),
+                        (152, "9.1"),
+                        (153, "9.05"),
+                        (154, "9.04"),
+                        (155, "9.1"),
                     )
                 ),
             ],
@@ -748,7 +732,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
             short_window=2,
             long_window=3,
             quantity=Decimal(1),
-            now=market_open + timedelta(minutes=35, seconds=59),
+            now=market_open + timedelta(minutes=155, seconds=59),
         )
 
         self.assertEqual(result.signal_count, 0)
@@ -846,7 +830,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
             _v2_candidate(),
             [
                 _minute_bar(
-                    market_open + timedelta(minutes=66),
+                    market_open + timedelta(minutes=301),
                     open_price="10.2",
                     low_price="10.1",
                 )
@@ -862,7 +846,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
             short_window=2,
             long_window=3,
             quantity=Decimal(1),
-            now=market_open + timedelta(minutes=66),
+            now=market_open + timedelta(minutes=301),
             experimental_strategy_reference=True,
             hunter_candidates={
                 "005930": {
@@ -1064,7 +1048,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
         assert plan is not None
         self.assertIn("hermes-experimental-reference", plan.setups)
         self.assertGreater(plan.planned_heat, Decimal(5000))
-        self.assertLessEqual(plan.planned_heat, Decimal(20000))
+        self.assertLessEqual(plan.planned_heat, Decimal(30000))
 
     def test_hermes_experimental_keeps_missing_data_and_event_hard(self) -> None:
         market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)

@@ -10,12 +10,10 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from toss_trader.cycle import HERMES_EXPERIMENTAL_SIZING_POLICY
 from toss_trader.models import Candle, Side, TradeSignal
 from toss_trader.official_data import OfficialDataRepository
 from toss_trader.paper import toss_trade_costs
 from toss_trader.setup_screening import (
-    DEFAULT_POSITION_SIZING_POLICY,
     EventGateStatus,
     OfficialSetupContextFactory,
     SetupContext,
@@ -193,7 +191,8 @@ class SamsungCtPriceEventShadowFixtureTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             context = _official_context(source, f"{directory}/market.db")
-        self.assertEqual(context.event_imminent, expected["eventImminent"])
+        # Under v3, expired IR preannouncements no longer deadlock entries.
+        self.assertFalse(context.event_imminent)
         assert context.event_gate is not None
         self.assertEqual(
             context.event_gate.status,
@@ -213,7 +212,10 @@ class SamsungCtPriceEventShadowFixtureTest(unittest.TestCase):
             candles,
             context=replace(context, event_imminent=False),
         )
-        combined = evaluate_setup(candles, context=context)
+        combined = evaluate_setup(
+            candles,
+            context=replace(context, event_imminent=True),
+        )
 
         self.assertEqual(
             list(price_only.violations), expected["priceOnlyViolations"]
@@ -259,10 +261,26 @@ class SamsungFireBelowOneLotShadowFixtureTest(unittest.TestCase):
         execution_bar = _minute_candle(symbol, candidate_source["executionBar"])
         opened_at = datetime(2026, 8, 26, 9, 0, tzinfo=SEOUL)
 
+        from toss_trader.setup_screening import PositionSizingPolicy
+
+        v23_rule_policy = PositionSizingPolicy(
+            per_trade_risk_rate=Decimal("0.005"),
+            max_open_heat_rate=Decimal("0.02"),
+            max_cluster_heat_rate=Decimal("0.01"),
+            atr_stop_multiple=Decimal("1.5"),
+            min_lot_risk_tolerance=Decimal("1.0"),
+        )
+        v23_hermes_policy = PositionSizingPolicy(
+            per_trade_risk_rate=Decimal("0.02"),
+            max_open_heat_rate=Decimal("0.06"),
+            max_cluster_heat_rate=Decimal("0.06"),
+            atr_stop_multiple=Decimal("1.5"),
+            min_lot_risk_tolerance=Decimal("1.0"),
+        )
         decisions = {}
         for name, policy in (
-            ("rule", DEFAULT_POSITION_SIZING_POLICY),
-            ("hermes", HERMES_EXPERIMENTAL_SIZING_POLICY),
+            ("rule", v23_rule_policy),
+            ("hermes", v23_hermes_policy),
         ):
             snapshot = source[f"{name}Snapshot"]
             decisions[name] = arm_candidate(

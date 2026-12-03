@@ -7,6 +7,14 @@
 
 ## 2026-12-03
 
+### v3 전면 리팩토링 — 스마트 청산·동적 히트·능동 진입·Anthropic/Gemini 직접 연동
+
+- **청산 엔진 & 동적 히트**: `V2PositionPlan`과 `paper_v2_position_plans`(SQLite/PostgreSQL)에 `target_price`, `trailing_stop_price`, `high_water_mark`, `atr14`, `max_hold_sessions`를 추가했다. `+1.0R` 도달 시 본절 스탑(`entry * 1.003`) 잠금 및 `current_open_heat=0` 해제, `+1.5R` 이상 고점 대비 `max(1.2×ATR, 3%)` 트레일링 스탑, 목표가 익절(`take-profit`), 최신 50일선 추세 이탈, 정체 포지션 시간 청산(`time-stop`)을 구현했다. 보호 청산 `SELL` 신호는 어드바이저 장애·거부 시에도 차단되지 않는다
+- **진입 전략·사이징·이벤트 게이트 현실화**: 20일 신고가·거래량 돌파(`breakout`) 셋업 추가, 과매도 반전(`RSI<=40`, 양봉, 종가>전일종가) 상향, 100만 원 계좌 기준 사이징 현실화(Rule `1.5%/6%/3%/1.0 ATR`, Hermes `3%/12%/6%/1.0 ATR`, 1주 허용 가드), 진입창 확대(일봉 09:01~11:30, Hunter 10:01~14:00), 장중 3봉 재돌파 실진입 승격, `기업설명회(IR)` 및 만료 예고 공시 무기한 차단 해제를 반영했다
+- **파이프라인 장애 수정**: `summarize_flow()`의 비연속 수급 갭 예외를 `None` 반환으로 고쳐 단일 종목 오류가 Rule/Hermes 사이클을 3주간 마비시키던 버그를 해결했고, n8n 장중 워크플로우가 부분실패 시에도 유효 스냅샷을 Hermes에 전달하도록 보완했으며, `TossClient`의 401 `token-revoked` 동시성 재시도를 강화했다
+- **Anthropic + Gemini 직접 연동 & AI 매니저 개편**: stdlib 기반 `llm.py`(`claude-sonnet-5-5`/`claude-haiku-5-5` + `gemini-2.5-flash`/`gemini-2.5-pro`, 자동 폴백)를 추가하고 `advisor.py`, `automation.py`, `hermes-panel-runner.py`, `compose.yaml`에 연결했다. Trade Advisor를 확신도 기반 비중 조절(`sizeMultiplier` 0.5~1.5) 능동 매니저로 전환하고 `observedAt` 및 전일 5분 평균 거래대금 기준을 추가했다. `TRADING_ENABLED=false` 유지, 미배포 상태
+- 기록 시각: 2026-12-03 15:45 KST
+
 ### Hermes 0.18.2 → 0.23.6 업그레이드
 
 - 공용 Hermes와 `hermes-analysis`를 Hermes Agent v0.23.6

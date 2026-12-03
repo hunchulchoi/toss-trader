@@ -25,19 +25,29 @@ TIGHT_PULLBACK_DISTANCE = Decimal("0.02")
 ALTERNATE_OVERSOLD_RSI = Decimal(40)
 GAP_VARIANTS = (Decimal("0.02"), Decimal("0.03"))
 ENTRY_MINUTES = (5, 10, 15, 20, 25, 30)
+RULE_BASELINE_POLICY = PositionSizingPolicy(
+    per_trade_risk_rate=Decimal("0.005"),
+    max_open_heat_rate=Decimal("0.02"),
+    max_cluster_heat_rate=Decimal("0.01"),
+    max_order_notional=DEFAULT_POSITION_SIZING_POLICY.max_order_notional,
+    atr_stop_multiple=Decimal("1.5"),
+    min_lot_risk_tolerance=Decimal("1.0"),
+)
 ONE_PERCENT_RISK_POLICY = PositionSizingPolicy(
     per_trade_risk_rate=Decimal("0.01"),
     max_open_heat_rate=Decimal("0.02"),
     max_cluster_heat_rate=Decimal("0.02"),
     max_order_notional=DEFAULT_POSITION_SIZING_POLICY.max_order_notional,
-    atr_stop_multiple=DEFAULT_POSITION_SIZING_POLICY.atr_stop_multiple,
+    atr_stop_multiple=Decimal("1.5"),
+    min_lot_risk_tolerance=Decimal("1.0"),
 )
 ATR_ONE_POLICY = PositionSizingPolicy(
-    per_trade_risk_rate=DEFAULT_POSITION_SIZING_POLICY.per_trade_risk_rate,
-    max_open_heat_rate=DEFAULT_POSITION_SIZING_POLICY.max_open_heat_rate,
-    max_cluster_heat_rate=DEFAULT_POSITION_SIZING_POLICY.max_cluster_heat_rate,
+    per_trade_risk_rate=Decimal("0.005"),
+    max_open_heat_rate=Decimal("0.02"),
+    max_cluster_heat_rate=Decimal("0.01"),
     max_order_notional=DEFAULT_POSITION_SIZING_POLICY.max_order_notional,
     atr_stop_multiple=Decimal("1.0"),
+    min_lot_risk_tolerance=Decimal("1.0"),
 )
 ONE_PERCENT_ATR_ONE_POLICY = PositionSizingPolicy(
     per_trade_risk_rate=Decimal("0.01"),
@@ -45,6 +55,7 @@ ONE_PERCENT_ATR_ONE_POLICY = PositionSizingPolicy(
     max_cluster_heat_rate=Decimal("0.02"),
     max_order_notional=DEFAULT_POSITION_SIZING_POLICY.max_order_notional,
     atr_stop_multiple=Decimal("1.0"),
+    min_lot_risk_tolerance=Decimal("1.0"),
 )
 
 
@@ -138,8 +149,15 @@ def evaluate_setup_parameter_shadow(
         evidence = evaluate_price_setups(history)
         latest = history[-1]
         previous = history[-2]
-        current_pullback = SetupType.PULLBACK in evidence.setups
-        current_oversold = SetupType.OVERSOLD_REVERSAL in evidence.setups
+        current_pullback = (
+            SetupType.PULLBACK in evidence.setups
+            and evidence.ma50_distance <= Decimal("0.04")
+        )
+        current_oversold = (
+            evidence.rsi14 <= 35
+            and latest.close_price > latest.open_price
+            and latest.close_price > previous.high_price
+        )
         tight_pullback = (
             current_pullback
             and evidence.ma50_distance <= TIGHT_PULLBACK_DISTANCE
@@ -211,7 +229,7 @@ def evaluate_setup_parameter_shadow(
         if gap3_armable and (current_price_setup or alternate_oversold):
             atr14 = wilder_atr(history)
             policies = {
-                "ruleRisk0_5Atr1_5": DEFAULT_POSITION_SIZING_POLICY,
+                "ruleRisk0_5Atr1_5": RULE_BASELINE_POLICY,
                 "risk1Atr1_5": ONE_PERCENT_RISK_POLICY,
                 "risk0_5Atr1": ATR_ONE_POLICY,
                 "risk1Atr1": ONE_PERCENT_ATR_ONE_POLICY,

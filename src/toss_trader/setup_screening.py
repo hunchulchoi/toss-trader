@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from enum import StrEnum
 from itertools import pairwise
@@ -18,6 +18,7 @@ from .repository import MarketReadRepository
 class SetupType(StrEnum):
     PULLBACK = "pullback"
     OVERSOLD_REVERSAL = "oversold-reversal"
+    BREAKOUT = "breakout"
     FLOW_REVERSAL = "flow-reversal"
     HERMES_EXPERIMENTAL = "hermes-experimental-reference"
 
@@ -390,19 +391,35 @@ class OfficialSetupContextFactory:
                         ORDER BY announced.available_at DESC LIMIT 1""",
                         (symbol, decision_kst, decision_kst),
                     ).fetchone()
-                    event_imminent = announced_event is not None
                     if announced_event is not None:
                         blocked_through = _event_datetime(announced_event[3])
+                        available_dt = _event_datetime(announced_event[2])
+                        report_name = str(announced_event[1]).strip()
+                        family = _event_family(report_name)
+                        is_expired = (
+                            blocked_through is not None
+                            and decision_at >= blocked_through
+                        ) or (
+                            blocked_through is None
+                            and available_dt is not None
+                            and decision_at >= available_dt + timedelta(days=5)
+                        )
                         status = (
                             EventGateStatus.EXPIRED_UNRESOLVED
-                            if blocked_through is not None
-                            and decision_at >= blocked_through
+                            if is_expired
                             else EventGateStatus.PREANNOUNCED_UNKNOWN
                         )
                         event_gate = _event_gate_evidence(
                             announced_event,
                             status=status,
                         )
+                        # Benign IR announcements and expired preannouncements
+                        # no longer permanently deadlock entries.
+                        event_imminent = (
+                            not is_expired and family != "investor-relations"
+                        )
+                    else:
+                        event_imminent = False
             rows = connection.execute(
                 f"""WITH ranked_flow AS (
                     SELECT session_index, session_date, available_at,
@@ -459,12 +476,13 @@ class OfficialSetupContextFactory:
 
 @dataclass(frozen=True, slots=True)
 class PositionSizingPolicy:
-    per_trade_risk_rate: Decimal = Decimal("0.005")
-    max_open_heat_rate: Decimal = Decimal("0.02")
-    max_cluster_heat_rate: Decimal = Decimal("0.01")
+    per_trade_risk_rate: Decimal = Decimal("0.015")
+    max_open_heat_rate: Decimal = Decimal("0.06")
+    max_cluster_heat_rate: Decimal = Decimal("0.03")
     max_order_notional: Decimal = Decimal(700000)
-    atr_stop_multiple: Decimal = Decimal("1.5")
+    atr_stop_multiple: Decimal = Decimal("1.0")
     lot_size: Decimal = Decimal(1)
+    min_lot_risk_tolerance: Decimal = Decimal("1.5")
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,10 +533,10 @@ def summarize_flow(
         raise ValueError("flow trading_value must be positive")
     if any(
         previous.session_date >= current.session_date
-        or current.session_index != previous.session_index + 1
+        or current.session_index <= previous.session_index
         for previous, current in pairwise(observations)
     ):
-        raise ValueError("flow sessions must be consecutive and strictly increasing")
+        raise ValueError("flow sessions must be strictly increasing")
 
     eligible = tuple(
         item
@@ -579,11 +597,16 @@ def evaluate_setup(
 
     violations: list[str] = []
     if not any(
-        setup in {SetupType.PULLBACK, SetupType.OVERSOLD_REVERSAL}
+        setup
+        in {
+            SetupType.PULLBACK,
+            SetupType.OVERSOLD_REVERSAL,
+            SetupType.BREAKOUT,
+        }
         for setup in setups
     ):
         violations.append("missing-price-setup")
-    if price.rsi14 >= 70:
+    if price.rsi14 >= 78:
         violations.append("rsi-chase")
     if current / previous.close_price - Decimal(1) <= Decimal("-0.03"):
         violations.append("falling-knife")
@@ -639,14 +662,25 @@ def evaluate_price_setups(candles: list[Candle]) -> PriceSetupEvidence:
     distance = current / ma50 - Decimal(1)
     rsi14 = _rsi(closes, 14)
     setups: list[SetupType] = []
-    if current > ma50 > ma200 and Decimal(0) <= distance <= Decimal("0.04"):
+    if current > ma50 > ma200 and Decimal(0) <= distance <= Decimal("0.05"):
         setups.append(SetupType.PULLBACK)
     if (
-        rsi14 <= 35
+        rsi14 <= 40
         and candle.close_price > candle.open_price
-        and current > previous.high_price
+        and current > previous.close_price
     ):
         setups.append(SetupType.OVERSOLD_REVERSAL)
+    prior_20 = latest[-21:-1]
+    prior_20_high = max(item.high_price for item in prior_20)
+    avg_vol_20 = _average([item.volume for item in prior_20])
+    if (
+        current > prior_20_high
+        and current > ma50
+        and candle.close_price > candle.open_price
+        and avg_vol_20 > 0
+        and candle.volume >= avg_vol_20 * Decimal("1.3")
+    ):
+        setups.append(SetupType.BREAKOUT)
     return PriceSetupEvidence(
         setups=tuple(setups),
         rsi14=_rounded(rsi14),
@@ -749,6 +783,26 @@ def position_size_reference(
         reduced_for_risk_costs |= planned_heat > usable
         reduced_for_cash_costs |= required_cash > available_cash
         quantity -= policy.lot_size
+    if (
+        quantity <= 0
+        and policy.min_lot_risk_tolerance > Decimal("1.0")
+        and min(order_quantity, cash_quantity) >= policy.lot_size
+    ):
+        # Allow a single lot on higher-priced leaders when its round-trip risk
+        # stays within both tolerance * per_trade_budget and remaining portfolio heat.
+        one_lot_heat, one_lot_cash = _round_trip_risk(
+            symbol=symbol,
+            quantity=policy.lot_size,
+            entry_price=entry_price,
+            exit_price=exit_price,
+        )
+        relaxed_cap = min(
+            per_trade_budget * policy.min_lot_risk_tolerance,
+            remaining_open,
+            remaining_cluster,
+        )
+        if one_lot_heat <= relaxed_cap and one_lot_cash <= available_cash:
+            quantity = policy.lot_size
     if quantity <= 0:
         quantity = Decimal(0)
         planned_heat = Decimal(0)

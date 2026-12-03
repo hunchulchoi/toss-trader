@@ -230,7 +230,7 @@ class TossClient:
             url = f"{url}?{urlencode(query)}"
 
         retries = self._max_get_retries if method == "GET" else 0
-        auth_retry_available = True
+        auth_retries_remaining = 2
         attempt = 0
         while True:
             headers = {
@@ -247,10 +247,12 @@ class TossClient:
 
             if 200 <= response.status < 300:
                 return self._decode_json(response)
-            if response.status == 401 and auth_retry_available:
+            if response.status == 401 and auth_retries_remaining > 0:
                 self._access_token = None
                 self._token_expires_at = 0.0
-                auth_retry_available = False
+                if auth_retries_remaining == 1:
+                    self._sleeper(0.35)
+                auth_retries_remaining -= 1
                 continue
             if response.status == 429 and attempt < retries:
                 self._sleeper(self._retry_after(response, attempt))

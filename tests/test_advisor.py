@@ -117,7 +117,9 @@ class HermesTradeAdvisorTest(unittest.TestCase):
                 "sampleBars": 5,
                 "recent5mAverageTradingValue": "17000",
                 "previous5mAverageTradingValue": "12000",
+                "dailyAverage5mTradingValue": None,
                 "tradingValueAcceleration": str(Decimal(17) / Decimal(12)),
+                "recentVsDaily5mRatio": None,
                 "orderNotional": "100",
                 "orderParticipationRate": str(Decimal(1) / Decimal(170)),
             },
@@ -306,7 +308,9 @@ class MomentumShadowAdvisorTest(unittest.TestCase):
             "ruleVersion": "momentum-shadow-v2",
             "selected": [{"symbol": "AAA"}, {"symbol": "BBB"}],
         }
-        with patch("toss_trader.advisor.HermesAnalyzer", return_value=analyzer):
+        with patch(
+            "toss_trader.advisor.build_analyzer_from_env", return_value=analyzer
+        ):
             first = review_momentum_shadow_once(
                 api_key="x" * 20,
                 base_url="http://hermes",

@@ -45,27 +45,33 @@ from .v2_engine import (
     ArmedTradePlan,
     DailySetupCandidate,
     arm_candidate,
+    default_exit_targets,
     pullback_invalidated,
+    ratchet_position_plan,
     stop_touched,
+    target_touched,
+    time_stop_triggered,
 )
 from .v2_runtime import OfficialV2CycleStrategy
 
 HANDLED_CYCLE_ERRORS = (OSError, RuntimeError, TossApiError, TypeError, ValueError)
-V2_ENTRY_ARM_WINDOW = timedelta(minutes=30)
+V2_ENTRY_ARM_WINDOW = timedelta(minutes=150)
 RULE_INVALID_STOP_RECLAIM_START = timedelta(minutes=15)
 RULE_INVALID_STOP_SHADOW_WINDOW = timedelta(hours=6, minutes=20)
 RULE_INVALID_STOP_RECLAIM_HOLD_BARS = 3
 RULE_INVALID_STOP_RECLAIM_HOLD_FLOOR = Decimal("0.995")
 HERMES_HUNTER_ENTRY_START = timedelta(minutes=61)
-HERMES_HUNTER_ENTRY_WINDOW = timedelta(minutes=65)
-HERMES_HUNTER_STOP_DISTANCE_MAX = Decimal("0.03")
+HERMES_HUNTER_ENTRY_WINDOW = timedelta(minutes=300)
+HERMES_HUNTER_STOP_DISTANCE_MAX = Decimal("0.04")
 HERMES_HUNTER_LIQUIDITY_PARTICIPATION_MAX = Decimal("0.10")
-HERMES_HUNTER_TRADING_VALUE_FLOOR = Decimal("0.50")
+HERMES_HUNTER_TRADING_VALUE_FLOOR = Decimal("0.40")
 HERMES_HUNTER_RECLAIM_HOLD_FLOOR = Decimal("0.995")
+HERMES_HUNTER_MAX_HOLD_SESSIONS = 3
 HERMES_EXPERIMENTAL_SIZING_POLICY = PositionSizingPolicy(
-    per_trade_risk_rate=Decimal("0.02"),
-    max_open_heat_rate=Decimal("0.06"),
+    per_trade_risk_rate=Decimal("0.03"),
+    max_open_heat_rate=Decimal("0.12"),
     max_cluster_heat_rate=Decimal("0.06"),
+    atr_stop_multiple=Decimal("1.0"),
 )
 
 
@@ -664,6 +670,29 @@ class PaperCycleRunner:
             if index in prepared_v2_plans and fill is None:
                 self._trading.clear_v2_position_plan(symbols[index])
             elif (
+                index in prepared_v2_plans
+                and fill is not None
+                and fill.side is Side.BUY
+                and v2_plans_to_store[index] is not None
+                and fill.quantity != v2_plans_to_store[index].quantity
+            ):
+                base_plan = v2_plans_to_store[index]
+                assert base_plan is not None
+                scaled_heat = (
+                    base_plan.planned_heat * fill.quantity / base_plan.quantity
+                )
+                self._trading.store_v2_position_plan(
+                    _persisted_v2_plan(
+                        replace(
+                            base_plan,
+                            quantity=fill.quantity,
+                            planned_heat=scaled_heat,
+                        ),
+                        cluster_id=self._v2_strategy.cluster_id(base_plan.symbol),
+                        opened_at=now,
+                    )
+                )
+            elif (
                 fill is not None
                 and fill.side is Side.SELL
                 and self._v2_strategy is not None
@@ -787,6 +816,7 @@ class PaperCycleRunner:
             minutes=minutes,
             candidate=candidate,
             plan=plan,
+            observed_at=now,
         )
 
     def _daily_risk_on(self, symbol: str) -> bool:
@@ -996,6 +1026,8 @@ class PaperCycleRunner:
             setup_session=session.business_date,
             ma50=reference_price,
             signal_close=reference_price,
+            target_price=target_price,
+            max_hold_sessions=HERMES_HUNTER_MAX_HOLD_SESSIONS,
         )
         detail.update(
             {
@@ -1095,15 +1127,36 @@ class PaperCycleRunner:
                     None,
                 )
 
+            if bars:
+                ratcheted = ratchet_position_plan(stored, bars=bars)
+                if ratcheted != stored:
+                    if hasattr(self._trading, "update_v2_position_plan_tracking"):
+                        assert ratcheted.high_water_mark is not None
+                        self._trading.update_v2_position_plan_tracking(
+                            symbol,
+                            high_water_mark=ratcheted.high_water_mark,
+                            trailing_stop_price=ratcheted.trailing_stop_price,
+                        )
+                    stored = ratcheted
+                    armed = _armed_v2_plan(stored)
+
             latest_daily = self._v2_strategy.latest_completed_daily_bar(
                 symbol, now=now
+            )
+            current_ma50_fn = getattr(self._v2_strategy, "current_ma50", None)
+            rolling_ma50 = (
+                current_ma50_fn(symbol, now=now)
+                if callable(current_ma50_fn)
+                else None
             )
             if (
                 latest_daily is not None
                 and latest_daily.timestamp.astimezone(ZoneInfo("Asia/Seoul")).date()
                 > stored.setup_session
                 and pullback_invalidated(
-                    armed, close_price=latest_daily.close_price
+                    armed,
+                    close_price=latest_daily.close_price,
+                    current_ma50=rolling_ma50,
                 )
             ):
                 if not bars:
@@ -1119,26 +1172,71 @@ class PaperCycleRunner:
                     None,
                 )
 
-            touched = next(
-                (bar for bar in bars if stop_touched(
-                    bar_low=bar.low_price, stop_price=stored.stop_price
-                )),
+            elapsed_fn = getattr(self._v2_strategy, "sessions_elapsed_since", None)
+            if latest_daily is not None and callable(elapsed_fn):
+                opened_date = stored.opened_at.astimezone(
+                    ZoneInfo("Asia/Seoul")
+                ).date()
+                elapsed = elapsed_fn(symbol, opened_date=opened_date, now=now)
+                if time_stop_triggered(
+                    stored,
+                    elapsed_sessions=elapsed,
+                    latest_close=latest_daily.close_price,
+                ):
+                    if not bars:
+                        return None, "setup-v2:waiting:time-stop-bar", None
+                    return (
+                        _v2_sell_signal(
+                            stored,
+                            bars[0].open_price,
+                            reason="time-stop",
+                            trigger_key=latest_daily.timestamp.isoformat(),
+                        ),
+                        None,
+                        None,
+                    )
+
+            effective_stop = stored.effective_stop_price
+            stop_reason = (
+                "trailing-stop"
+                if (
+                    stored.trailing_stop_price is not None
+                    and stored.trailing_stop_price >= stored.entry_price
+                )
+                else "hard-stop"
+            )
+            triggered_bar: Candle | None = None
+            trigger_reason: str | None = None
+            for bar in bars:
+                if stop_touched(bar_low=bar.low_price, stop_price=effective_stop):
+                    triggered_bar = bar
+                    trigger_reason = stop_reason
+                    break
+                if stored.target_price is not None and target_touched(
+                    bar_high=bar.high_price, target_price=stored.target_price
+                ):
+                    triggered_bar = bar
+                    trigger_reason = "take-profit"
+                    break
+            if triggered_bar is None or trigger_reason is None:
+                return None, None, None
+            exit_bar = next(
+                (bar for bar in bars if bar.timestamp > triggered_bar.timestamp),
                 None,
             )
-            if touched is None:
-                return None, None, None
-            exit_bar = next((bar for bar in bars if bar.timestamp > touched.timestamp), None)
             if exit_bar is None:
                 self._trading.mark_v2_exit_pending(
-                    symbol, reason="hard-stop", triggered_at=touched.timestamp
+                    symbol,
+                    reason=trigger_reason,
+                    triggered_at=triggered_bar.timestamp,
                 )
                 return None, "setup-v2:waiting:exit-bar", None
             return (
                 _v2_sell_signal(
                     stored,
                     exit_bar.open_price,
-                    reason="hard-stop",
-                    trigger_key=touched.timestamp.isoformat(),
+                    reason=trigger_reason,
+                    trigger_key=triggered_bar.timestamp.isoformat(),
                 ),
                 None,
                 None,
@@ -1216,10 +1314,7 @@ class PaperCycleRunner:
             ),
         )
         if not decision.armed or decision.plan is None:
-            if (
-                decision.reason == "setup-v2:violation:invalid-stop"
-                and not experimental_strategy_reference
-            ):
+            if decision.reason == "setup-v2:violation:invalid-stop":
                 shadow_detail = _invalid_stop_reclaim_shadow(
                     candidate,
                     bars=bars,
@@ -1228,17 +1323,95 @@ class PaperCycleRunner:
                 )
                 if shadow_detail is not None:
                     shadow_detail.update(_entry_window_detail(session, now))
-                    reason = (
-                        "setup-v2:shadow:invalid-stop-reclaim-late"
-                        if shadow_detail["lateEntryWindow"]
-                        else "setup-v2:shadow:invalid-stop-reclaim"
-                    )
-                    return (
-                        None,
-                        reason,
-                        None,
-                        shadow_detail,
-                    )
+                    if (
+                        not shadow_detail["lateEntryWindow"]
+                        and _entry_arm_window_contains(session, now)
+                    ):
+                        reclaim_stop = Decimal(str(shadow_detail["intradayStop"]))
+                        if Decimal(0) < reclaim_stop < current_bar.close_price:
+                            sizing_policy = (
+                                HERMES_EXPERIMENTAL_SIZING_POLICY
+                                if experimental_strategy_reference
+                                else DEFAULT_POSITION_SIZING_POLICY
+                            )
+                            reclaim_sizing = position_size_reference(
+                                symbol=candidate.symbol,
+                                equity=performance.equity,
+                                reference_price=current_bar.close_price,
+                                stop_price=reclaim_stop,
+                                atr=candidate.atr14,
+                                available_cash=max(
+                                    Decimal(0), ledger_available_cash - reserved_cash
+                                ),
+                                current_open_heat=(
+                                    self._trading.open_v2_heat() + reserved_open_heat
+                                ),
+                                current_cluster_heat=(
+                                    self._trading.cluster_v2_heat(cluster_id)
+                                    + reserved_cluster_heat
+                                ),
+                                policy=sizing_policy,
+                                slippage=ADVERSE_SLIPPAGE,
+                            )
+                            if reclaim_sizing.quantity > 0:
+                                entry_price = current_bar.close_price * (
+                                    Decimal(1) + ADVERSE_SLIPPAGE.entry_rate
+                                )
+                                stop_price = (
+                                    current_bar.close_price
+                                    - reclaim_sizing.effective_stop_distance
+                                )
+                                target_price, max_hold = default_exit_targets(
+                                    arm_candidate_input.decision.setups,
+                                    entry_price=entry_price,
+                                    stop_price=stop_price,
+                                )
+                                plan = ArmedTradePlan(
+                                    symbol=candidate.symbol,
+                                    quantity=reclaim_sizing.quantity,
+                                    execution_reference=current_bar.close_price,
+                                    entry_price=entry_price,
+                                    stop_price=stop_price,
+                                    planned_heat=reclaim_sizing.planned_heat,
+                                    setups=arm_candidate_input.decision.setups,
+                                    setup_session=candidate.signal_session,
+                                    ma50=candidate.ma50,
+                                    signal_close=candidate.close_price,
+                                    target_price=target_price,
+                                    atr14=candidate.atr14,
+                                    max_hold_sessions=max_hold,
+                                )
+                                return (
+                                    TradeSignal(
+                                        signal_id=(
+                                            f"{'hermes-experimental-v2.3' if experimental_strategy_reference else 'setup-v2.3'}:"
+                                            f"{symbol}:{plan.setup_session.isoformat()}:reclaim-entry"
+                                        ),
+                                        symbol=symbol,
+                                        side=Side.BUY,
+                                        reference_price=plan.entry_price,
+                                        quantity=plan.quantity,
+                                        reason=(
+                                            "hermes-experimental v2.3 intraday reclaim"
+                                            if experimental_strategy_reference
+                                            else "setup-v2.3 intraday reclaim"
+                                        ),
+                                    ),
+                                    None,
+                                    plan,
+                                )
+                    if not experimental_strategy_reference:
+                        reason = (
+                            "setup-v2:shadow:invalid-stop-reclaim-late"
+                            if shadow_detail["lateEntryWindow"]
+                            else "setup-v2:shadow:invalid-stop-reclaim"
+                        )
+                        return (
+                            None,
+                            reason,
+                            None,
+                            shadow_detail,
+                        )
             detail = _cash_sizing_detail(
                 decision.detail or {},
                 ledger_available_cash=ledger_available_cash,
@@ -1527,6 +1700,10 @@ def _persisted_v2_plan(
         ma50=plan.ma50,
         signal_close=plan.signal_close,
         opened_at=opened_at,
+        target_price=plan.target_price,
+        high_water_mark=plan.entry_price,
+        atr14=plan.atr14,
+        max_hold_sessions=plan.max_hold_sessions,
     )
 
 
@@ -1544,6 +1721,9 @@ def _armed_v2_plan(plan: V2PositionPlan) -> ArmedTradePlan:
         setup_session=plan.setup_session,
         ma50=plan.ma50,
         signal_close=plan.signal_close,
+        target_price=plan.target_price,
+        atr14=plan.atr14,
+        max_hold_sessions=plan.max_hold_sessions,
     )
 
 
