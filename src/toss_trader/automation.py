@@ -770,7 +770,6 @@ class HermesAnalyzer:
         request_body = {
             "model": "hermes-agent",
             "stream": False,
-            "temperature": 0.1,
             "messages": [
                 {
                     "role": "system",
