@@ -19,3 +19,6 @@ memory:
   memory_enabled: false
   user_profile_enabled: false
   provider: ""
+
+security:
+  allow_lazy_installs: false

@@ -7,6 +7,29 @@
 
 ## 2026-12-03
 
+### Hermes 0.18.2 → 0.23.6 업그레이드
+
+- 공용 Hermes와 `hermes-analysis`를 Hermes Agent v0.23.6
+  (`nousresearch/hermes-agent@sha256:0baca7f8…`, upstream `a6d60eda`)로 올렸다.
+  v0.23.6은 `sk-ant-usr*` Console 키를 API 키로 판정해(#133856) Claude 호출이
+  "credit balance too low"로 실패하던 문제가 해소됐다. 이전 `hermes-analysis`
+  이미지는 이 판정 패치가 빠진 2026-10-26 빌드였다
+- `hermes-analysis` 이미지: `runtime-security/toss-trader-hermes-analysis-1:20261203`.
+  `security.allow_lazy_installs: false`, `HERMES_SKIP_CONFIG_MIGRATION=1`로
+  부팅 시 플러그인 설치와 설정 변환을 막았다. 활성 toolset 없음, API는 변경 없음
+- 공용 이미지 계약은 `/mnt/dgst/conf/hermes/image.env`
+  (`0.23.6-honcho2.2.0-plugin1.2.0-cursor2026.08.11-r1`). core에서 빠진 Honcho
+  memory provider는 catalog 고정 커밋(`plastic-labs/honcho@894b8832`, v1.2.0)을
+  이미지에 번들했다
+- 기록 시각: 2026-12-03 12:42 KST
+- 배포 시각: `hermes-analysis` 2026-12-03 12:31 KST(최종 이미지 재생성 12:40),
+  공용 Hermes 12:38 KST. 공용 Hermes 데이터는
+  `/mnt/dgst/backup/hermes-pre-0.23.6-20261203-1238/`에 백업 후 재생성했고 설정은
+  schema 33→56으로 자동 변환됐다(백업 `/opt/data/backups/config/`).
+  `analysis-hermes.sh status` 전 항목 synced, 8642 비공개, 두 컨테이너 Claude 응답,
+  Honcho provider 활성, DGST 모닝 브리핑 n8n 실행 10090 성공
+- 기록 시각: 2026-12-03 12:42 KST
+
 ### hermes-analysis 모델을 Codex에서 Claude로 전환
 
 - `hermes-analysis`(n8n이 `hermes-analysis:8642`로 호출) 모델을

@@ -274,7 +274,7 @@ services:
       context: ./automation/hermes-analysis
       args:
         HERMES_BASE_IMAGE: ${HERMES_BASE_IMAGE:-hermes-agent-honcho:local}
-    image: runtime-security/toss-trader-hermes-analysis-1:20261026
+    image: runtime-security/toss-trader-hermes-analysis-1:20261203
     pull_policy: never
     command: ["/opt/hermes-analysis/start.sh"]
     restart: unless-stopped
@@ -286,6 +286,7 @@ services:
       API_SERVER_MODEL_NAME: toss-trader-analysis
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY must come from Infisical}
       HERMES_DISABLE_LAZY_INSTALLS: "1"
+      HERMES_SKIP_CONFIG_MIGRATION: "1"
       HERMES_HOME: /opt/data
     expose:
       - "8642"
