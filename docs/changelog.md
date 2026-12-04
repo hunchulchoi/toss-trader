@@ -5,6 +5,14 @@
 쓴다. 배포 시각이 다르면 실제 배포 시각을 별도로 쓴다.
 매매 권고 아님.
 
+## 2026-12-04
+
+### `toss.dgst.me` (`/api/timeline`) 1분봉 조회 범위 최적화 (`13~18s → 0.9s`)
+
+- `PostgresPaperTimelineStore.payload()`(`paper_timeline.py`)가 매 요청마다 보유 종목 `mark_rows`(날짜 무제한, ~9만 행)와 `momentum_minute_rows`(36종목 × 8월 이후 전체 기간, ~65만 행)를 통째로 읽어 `/api/timeline`이 13~18초 지연되던 문제를 수정했다. `mark_rows`는 최초 체결일 기준(`1m >= first_fill_start`, `1d >= first_fill_start - 30d`)으로, `momentum_minute_rows`는 `_momentum_log_pairs()`로 실제 `(symbol, session_date)` 쌍만 `JOIN` 조회하도록 제한했다. 단위 테스트 496건 통과, `ruff check` 0건(커밋 `cd50593`)
+- 배포 시각: 2026-12-04 12:12 KST `toss-trader-timeline-1` 재빌드·재기동(`running (healthy)`, `restarts=0`, `TRADING_ENABLED=false`). `https://toss.dgst.me/api/timeline` 응답 `0.91~0.96s`(HTTP 200), Rule/Hermes 보유 5종목·모멘텀 67세션 정상 표시 확인
+- 기록 시각: 2026-12-04 12:13 KST
+
 ## 2026-12-03
 
 ### Hermes 게이트웨이 요청의 무시되던 temperature 제거
