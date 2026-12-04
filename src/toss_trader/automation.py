@@ -1403,10 +1403,10 @@ class WorkflowTaskService:
             )
         if not re.fullmatch(r"[A-Za-z0-9._-]{2,80}", raw_model):
             raise ValueError("model contains unsupported characters")
-        raw_max_tokens = payload.get("maxTokens", 2048)
+        raw_max_tokens = payload.get("maxTokens", 8192)
         if isinstance(raw_max_tokens, bool) or not isinstance(raw_max_tokens, int):
             raise TypeError("maxTokens must be an integer")
-        max_tokens = max(64, min(raw_max_tokens, 4096))
+        max_tokens = max(64, min(raw_max_tokens, 16384))
         raw_limit = payload.get("contentLimit", 5000)
         if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
             raise TypeError("contentLimit must be an integer")

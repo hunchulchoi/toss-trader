@@ -156,7 +156,7 @@ def _automation_llm_call(
     prompt: str,
     role: str,
     content_limit: int = 5000,
-    max_tokens: int = 2048,
+    max_tokens: int = 8192,
 ) -> dict[str, Any]:
     return _post(
         "/workflow/daily-panel-llm",
@@ -308,7 +308,7 @@ def _call_provider_api(
     prompt: str,
     role: str,
     content_limit: int = 5000,
-    max_tokens: int = 2048,
+    max_tokens: int = 8192,
 ) -> dict[str, Any]:
     if provider == "anthropic":
         anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
@@ -689,7 +689,7 @@ def _hermes_prompt_call(
                 prompt=prompt,
                 role="final judge",
                 content_limit=content_limit,
-                max_tokens=3072,
+                max_tokens=12288,
             )
             opinion["stage"] = "judge:hermes"
             return opinion

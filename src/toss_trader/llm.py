@@ -426,7 +426,9 @@ def _parse_gemini_response(payload: object, *, model: str) -> LlmResult:
     texts = [
         str(part.get("text", ""))
         for part in parts
-        if isinstance(part, Mapping) and part.get("text")
+        if isinstance(part, Mapping)
+        and part.get("text")
+        and not part.get("thought")
     ]
     text = "\n".join(item for item in texts if item.strip()).strip()
     if not text:
