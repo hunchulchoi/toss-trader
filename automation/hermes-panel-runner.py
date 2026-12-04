@@ -392,7 +392,7 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
             return _cursor_cli_call(
                 name=name, model=model, role=role, prompt=prompt
             )
-        except (OSError, RuntimeError, TypeError):
+        except (OSError, RuntimeError, TypeError, subprocess.SubprocessError):
             return _direct_api_fallback(
                 preferred=fallback_provider,
                 preferred_model=fallback_model,
@@ -407,7 +407,7 @@ def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
             role=role,
             prompt=prompt,
         )
-    except (OSError, RuntimeError, TypeError):
+    except (OSError, RuntimeError, TypeError, subprocess.SubprocessError):
         return _cursor_cli_call(
             name=name, model=CURSOR_QUANT_MODEL, role=role, prompt=prompt
         )
@@ -451,7 +451,7 @@ def _cursor_cli_call(
             env=env,
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=180,
             check=False,
         )
     finished_at = datetime.now(UTC)
@@ -733,7 +733,7 @@ def _hermes_cli_fallback(
             cwd=temp_dir,
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=180,
             check=False,
         )
         usage = json.loads(usage_path.read_text()) if usage_path.exists() else {}
