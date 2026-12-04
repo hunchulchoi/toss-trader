@@ -7,7 +7,11 @@ from io import StringIO
 from unittest.mock import patch
 
 from toss_trader.cli import main
-from toss_trader.paper_timeline import PostgresPaperTimelineStore, build_paper_timeline
+from toss_trader.paper_timeline import (
+    PostgresPaperTimelineStore,
+    _momentum_log_pairs,
+    build_paper_timeline,
+)
 from toss_trader.timeline_web import timeline_response
 
 
@@ -541,6 +545,68 @@ class TimelineWebTest(unittest.TestCase):
         self.assertTrue(
             any("market_scan" in query and "daily" in query for query in cursor.queries)
         )
+
+    def test_momentum_log_pairs_scopes_exact_symbol_and_session_day(self) -> None:
+        rows = [
+            (
+                "run-1",
+                "momentum-shadow",
+                "succeeded",
+                "shadow",
+                None,
+                None,
+                0,
+                0,
+                0,
+                None,
+                {
+                    "sessionDate": "2026-12-04",
+                    "selected": [{"symbol": "005930"}, {"symbol": "000660"}],
+                },
+            ),
+            (
+                "run-2",
+                "momentum-shadow",
+                "failed",
+                "shadow",
+                None,
+                None,
+                0,
+                0,
+                0,
+                "err",
+                {
+                    "sessionDate": "2026-12-03",
+                    "selected": [{"symbol": "035420"}],
+                },
+            ),
+            (
+                "run-3",
+                "momentum-shadow",
+                "succeeded",
+                "shadow",
+                None,
+                None,
+                0,
+                0,
+                0,
+                None,
+                {
+                    "sessionDate": "2026-12-04",
+                    "selected": [{"symbol": "005930"}],
+                },
+            ),
+        ]
+        symbols, starts, ends = _momentum_log_pairs(rows)
+        self.assertEqual(symbols, ["005930", "000660"])
+        self.assertEqual([s.isoformat() for s in starts], [
+            "2026-12-04T00:00:00+09:00",
+            "2026-12-04T00:00:00+09:00",
+        ])
+        self.assertEqual([e.isoformat() for e in ends], [
+            "2026-12-05T00:00:00+09:00",
+            "2026-12-05T00:00:00+09:00",
+        ])
 
     def test_cli_starts_rule_and_hermes_server(self) -> None:
         payload = _payload()

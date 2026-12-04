@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -97,6 +97,12 @@ class PostgresPaperTimelineStore:
                     symbols = sorted({str(row[2]) for row in fill_rows})
                     mark_rows: Sequence[Sequence[Any]] = ()
                     if symbols:
+                        first_fill_start = (
+                            min(_datetime(row[10]) for row in fill_rows)
+                            .astimezone(SEOUL)
+                            .replace(hour=0, minute=0, second=0, microsecond=0)
+                        )
+                        prior_daily_start = first_fill_start - timedelta(days=30)
                         cursor.execute(
                             """
                             SELECT c.symbol, s.display_name, c.close_price,
@@ -104,10 +110,14 @@ class PostgresPaperTimelineStore:
                             FROM market_candles AS c
                             LEFT JOIN market_symbols AS s ON s.symbol = c.symbol
                             WHERE c.symbol = ANY(%s)
+                              AND (
+                                  (c.interval = '1m' AND c.timestamp >= %s)
+                                  OR (c.interval = '1d' AND c.timestamp >= %s)
+                              )
                             ORDER BY c.timestamp, c.symbol,
                                      CASE c.interval WHEN '1m' THEN 1 ELSE 0 END
                             """,
-                            (symbols,),
+                            (symbols, first_fill_start, prior_daily_start),
                         )
                         mark_rows = cursor.fetchall()
                         cursor.execute(
@@ -119,12 +129,7 @@ class PostgresPaperTimelineStore:
                               AND timestamp >= %s
                             ORDER BY timestamp, symbol
                             """,
-                            (
-                                symbols,
-                                min(_datetime(row[10]) for row in fill_rows)
-                                .astimezone(SEOUL)
-                                .replace(hour=0, minute=0, second=0, microsecond=0),
-                            ),
+                            (symbols, first_fill_start),
                         )
                         minute_rows = cursor.fetchall()
                     else:
@@ -201,20 +206,27 @@ class PostgresPaperTimelineStore:
                         """
                     )
                     momentum_log_rows = cursor.fetchall()
-                    momentum_symbols, momentum_start = _momentum_log_scope(
+                    pair_symbols, day_starts, day_ends = _momentum_log_pairs(
                         momentum_log_rows
                     )
-                    if momentum_symbols and momentum_start is not None:
+                    if pair_symbols:
                         cursor.execute(
                             """
-                            SELECT symbol, open_price, high_price, low_price,
-                                   close_price, volume, currency, timestamp
-                            FROM market_candles
-                            WHERE symbol = ANY(%s) AND interval = '1m'
-                              AND timestamp >= %s
-                            ORDER BY timestamp, symbol
+                            SELECT c.symbol, c.open_price, c.high_price, c.low_price,
+                                   c.close_price, c.volume, c.currency, c.timestamp
+                            FROM (
+                                SELECT unnest(%s::text[]) AS symbol,
+                                       unnest(%s::timestamptz[]) AS day_start,
+                                       unnest(%s::timestamptz[]) AS day_end
+                            ) AS scope
+                            JOIN market_candles AS c
+                              ON c.symbol = scope.symbol
+                             AND c.interval = '1m'
+                             AND c.timestamp >= scope.day_start
+                             AND c.timestamp < scope.day_end
+                            ORDER BY c.timestamp, c.symbol
                             """,
-                            (momentum_symbols, momentum_start),
+                            (pair_symbols, day_starts, day_ends),
                         )
                         momentum_minute_rows = cursor.fetchall()
                     else:
@@ -413,6 +425,37 @@ def build_paper_timeline(
             names=names,
         ),
     }
+
+
+def _momentum_log_pairs(
+    rows: Sequence[Sequence[Any]],
+) -> tuple[list[str], list[datetime], list[datetime]]:
+    pairs: dict[tuple[str, date], None] = {}
+    for row in rows:
+        if len(row) < 11 or str(row[1]) != "momentum-shadow":
+            continue
+        if str(row[2]) != "succeeded":
+            continue
+        details = _json_mapping(row[10])
+        try:
+            session_date = date.fromisoformat(str(details.get("sessionDate")))
+        except ValueError:
+            continue
+        selected = details.get("selected")
+        if not isinstance(selected, Sequence) or isinstance(selected, (str, bytes)):
+            continue
+        for item in selected:
+            if isinstance(item, Mapping) and item.get("symbol"):
+                pairs[(str(item["symbol"]), session_date)] = None
+    symbols: list[str] = []
+    day_starts: list[datetime] = []
+    day_ends: list[datetime] = []
+    for symbol, session_date in pairs:
+        start = datetime.combine(session_date, datetime.min.time(), tzinfo=SEOUL)
+        symbols.append(symbol)
+        day_starts.append(start)
+        day_ends.append(start + timedelta(days=1))
+    return symbols, day_starts, day_ends
 
 
 def _momentum_log_scope(
