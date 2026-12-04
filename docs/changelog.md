@@ -12,7 +12,8 @@
 - 원인: Hermes 0.23.6의 크론 스크립트 보안 필터(`build_subprocess_env`, GHSA-rhgp-j443-p4rf)가 `terminal.env_passthrough`에서도 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`를 차단해, 11:50·15:40 패널에서 `gemini`가 Cursor로 폴백되고 `judge:hermes`가 구 Codex CLI로 떨어지며 `exit 1` 실패했다
 - 수정: Hermes 보안 정책을 유지한 채 `automation.py`에 내부 전용 `/workflow/daily-panel-llm`(중복 audit 제외)을 추가하고, `automation/hermes-panel-runner.py`가 크론 샌드박스에서 API 키가 없을 때 자동으로 `http://toss-trader-automation:8088/workflow/daily-panel-llm`을 호출하도록 변경했다(최후 CLI 폴백도 `anthropic` 프로바이더로 교체). 단위 테스트 497건 통과, `ruff check` 0건(커밋 `09217eb`)
 - 배포 시각: 2026-12-04 18:02 KST `toss-trader-automation-1` 재빌드·재기동(`healthy`, `restarts=0`, `TRADING_ENABLED=false`) 및 `hermes:/opt/data/scripts/toss-trader-daily-panel.py` 동기화(SHA-256 일치). 실제 `build_subprocess_env(strip_launch_profile=True)` 환경(`ANTHROPIC_API_KEY=False`, `GEMINI_API_KEY=False`)에서 `gemini-3.8-flash` 및 `claude-opus-5-5` 실호출 `OK` 검증 완료
-- 기록 시각: 2026-12-04 18:03 KST
+- 추가 보강 및 실마감 검증 (`2026-12-04 18:12~18:31 KST`, 커밋 `645832e`, `ca7aa95`): Cursor CLI `subprocess.TimeoutExpired`가 폴백에 잡히도록 `subprocess.SubprocessError` catch 및 `timeout=180s` 조정, `gemini-4-neon`/`claude-sonnet-5-5`/`claude-opus-5-5`의 `thinking` 토큰 소진 방지를 위해 패널 `max_tokens`를 `8192`(최종 Judge `12288`, 서버 상한 `16384`)로 상향하고 Gemini `thought` 파트를 응답 텍스트에서 제외했다. 오늘 `15:40` 마감 컨텍스트를 재큐잉(`ab1201ab-d797-4ddf-9b5e-657c24ad97de`)해 실제 크론 샌드박스에서 7단계 전 과정 완료(`EXIT=0`, `judge:hermes` `claude-opus-5-5` `2,975`자) 및 텔레그램 마감 브리핑 전송(`daily-panel-complete succeeded`) 확인
+- 기록 시각: 2026-12-04 18:32 KST
 
 ### `toss.dgst.me` (`/api/timeline`) 1분봉 조회 범위 최적화 (`13~18s → 0.9s`)
 
