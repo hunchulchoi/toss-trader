@@ -130,7 +130,9 @@ def _cursor_mcp_config() -> dict[str, Any]:
     return {"mcpServers": {"toss-panel": {"url": PAPER_MCP_URL}}}
 
 
-def _post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+def _post(
+    path: str, payload: dict[str, Any], *, timeout: int = 30
+) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{AUTOMATION_URL}{path}",
         data=json.dumps(payload, ensure_ascii=False).encode(),
@@ -138,13 +140,36 @@ def _post(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.load(response)
     except (OSError, urllib.error.HTTPError, json.JSONDecodeError) as error:
         raise RuntimeError(f"automation request failed: {path}") from error
     if not isinstance(result, dict):
         raise TypeError(f"automation response is invalid: {path}")
     return result
+
+
+def _automation_llm_call(
+    *,
+    provider: str,
+    model: str,
+    prompt: str,
+    role: str,
+    content_limit: int = 5000,
+    max_tokens: int = 2048,
+) -> dict[str, Any]:
+    return _post(
+        "/workflow/daily-panel-llm",
+        {
+            "provider": provider,
+            "model": model,
+            "prompt": prompt,
+            "role": role,
+            "contentLimit": content_limit,
+            "maxTokens": max_tokens,
+        },
+        timeout=150,
+    )
 
 
 def _direct_anthropic_call(
@@ -276,6 +301,56 @@ def _direct_gemini_call(
     }
 
 
+def _call_provider_api(
+    *,
+    provider: str,
+    model: str,
+    prompt: str,
+    role: str,
+    content_limit: int = 5000,
+    max_tokens: int = 2048,
+) -> dict[str, Any]:
+    if provider == "anthropic":
+        anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if len(anthropic_key) >= 16:
+            return _direct_anthropic_call(
+                api_key=anthropic_key,
+                model=model,
+                prompt=prompt,
+                role=role,
+                content_limit=content_limit,
+                max_tokens=max_tokens,
+            )
+        return _automation_llm_call(
+            provider="anthropic",
+            model=model,
+            prompt=prompt,
+            role=role,
+            content_limit=content_limit,
+            max_tokens=max_tokens,
+        )
+    if provider == "gemini":
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if len(gemini_key) >= 16:
+            return _direct_gemini_call(
+                api_key=gemini_key,
+                model=model,
+                prompt=prompt,
+                role=role,
+                content_limit=content_limit,
+                max_tokens=max_tokens,
+            )
+        return _automation_llm_call(
+            provider="gemini",
+            model=model,
+            prompt=prompt,
+            role=role,
+            content_limit=content_limit,
+            max_tokens=max_tokens,
+        )
+    raise ValueError(f"unsupported provider: {provider}")
+
+
 def _direct_api_fallback(
     *,
     preferred: str,
@@ -283,8 +358,6 @@ def _direct_api_fallback(
     role: str,
     prompt: str,
 ) -> dict[str, Any]:
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     order = (
         (("anthropic", preferred_model), ("gemini", GEMINI_PANEL_PRO_MODEL))
         if preferred == "anthropic"
@@ -292,26 +365,15 @@ def _direct_api_fallback(
     )
     last_error: Exception | None = None
     for provider, model in order:
-        if provider == "anthropic" and len(anthropic_key) >= 16:
-            try:
-                return _direct_anthropic_call(
-                    api_key=anthropic_key,
-                    model=model,
-                    prompt=prompt,
-                    role=role,
-                )
-            except (RuntimeError, TypeError) as error:
-                last_error = error
-        elif provider == "gemini" and len(gemini_key) >= 16:
-            try:
-                return _direct_gemini_call(
-                    api_key=gemini_key,
-                    model=model,
-                    prompt=prompt,
-                    role=role,
-                )
-            except (RuntimeError, TypeError) as error:
-                last_error = error
+        try:
+            return _call_provider_api(
+                provider=provider,
+                model=model,
+                prompt=prompt,
+                role=role,
+            )
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            last_error = error
     if last_error is not None:
         raise last_error
     raise RuntimeError("no configured fallback API provider available")
@@ -614,14 +676,16 @@ def _hermes_prompt_call(
     content_limit: int = 3800,
     anthropic_model: str | None = None,
 ) -> dict[str, Any]:
-    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     target_anthropic_model = anthropic_model or ANTHROPIC_PANEL_MODEL
-    if len(anthropic_key) >= 16:
+    last_error: Exception | None = None
+    for provider, model in (
+        ("anthropic", target_anthropic_model),
+        ("gemini", GEMINI_PANEL_PRO_MODEL),
+    ):
         try:
-            opinion = _direct_anthropic_call(
-                api_key=anthropic_key,
-                model=target_anthropic_model,
+            opinion = _call_provider_api(
+                provider=provider,
+                model=model,
                 prompt=prompt,
                 role="final judge",
                 content_limit=content_limit,
@@ -629,30 +693,25 @@ def _hermes_prompt_call(
             )
             opinion["stage"] = "judge:hermes"
             return opinion
-        except RuntimeError:
-            if len(gemini_key) >= 16:
-                opinion = _direct_gemini_call(
-                    api_key=gemini_key,
-                    model=GEMINI_PANEL_PRO_MODEL,
-                    prompt=prompt,
-                    role="final judge",
-                    content_limit=content_limit,
-                    max_tokens=3072,
-                )
-                opinion["stage"] = "judge:hermes"
-                return opinion
-            raise
-    if len(gemini_key) >= 16:
-        opinion = _direct_gemini_call(
-            api_key=gemini_key,
-            model=GEMINI_PANEL_PRO_MODEL,
-            prompt=prompt,
-            role="final judge",
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            last_error = error
+    if last_error is not None:
+        return _hermes_cli_fallback(
+            prompt,
             content_limit=content_limit,
-            max_tokens=3072,
+            anthropic_model=target_anthropic_model,
+            prior_error=last_error,
         )
-        opinion["stage"] = "judge:hermes"
-        return opinion
+    raise RuntimeError("no judge LLM provider available")
+
+
+def _hermes_cli_fallback(
+    prompt: str,
+    *,
+    content_limit: int = 3800,
+    anthropic_model: str = ANTHROPIC_JUDGE_MODEL,
+    prior_error: Exception | None = None,
+) -> dict[str, Any]:
     started_at = datetime.now(UTC)
     with tempfile.TemporaryDirectory(prefix="toss-panel-") as temp_dir:
         usage_path = Path(temp_dir) / "usage.json"
@@ -663,9 +722,9 @@ def _hermes_prompt_call(
                 "--toolsets",
                 "web,toss-panel",
                 "--provider",
-                "openai-codex",
+                "anthropic",
                 "-m",
-                "gpt-5.6-terra",
+                anthropic_model,
                 "--usage-file",
                 str(usage_path),
                 "-z",
@@ -681,7 +740,10 @@ def _hermes_prompt_call(
     finished_at = datetime.now(UTC)
     completed = usage.get("completed") is True and usage.get("failed") is not True
     if not process.stdout.strip() or (process.returncode != 0 and not completed):
-        raise RuntimeError(f"Hermes judge failed with exit {process.returncode}")
+        detail = f" ({prior_error})" if prior_error is not None else ""
+        raise RuntimeError(
+            f"Hermes judge failed with exit {process.returncode}{detail}"
+        )
     if not isinstance(usage, dict):
         usage = {}
     prompt_tokens = _token(usage, "prompt_tokens", "input_tokens", "inputTokens")
@@ -692,7 +754,7 @@ def _hermes_prompt_call(
         "stage": "judge:hermes",
         "role": "final judge",
         "provider": str(usage.get("provider") or "hermes"),
-        "model": str(usage.get("model") or "hermes-default"),
+        "model": str(usage.get("model") or anthropic_model),
         "content": process.stdout.strip()[:content_limit],
         "startedAt": started_at.isoformat(),
         "finishedAt": finished_at.isoformat(),

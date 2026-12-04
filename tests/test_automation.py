@@ -448,6 +448,88 @@ class WorkflowTaskServiceTest(unittest.TestCase):
         self.assertTrue(all(row[1] == 12 for row in rows))
         self.assertEqual(reports[-1]["analysis"], "최종 판정")
 
+    def test_daily_panel_llm_proxies_anthropic_and_gemini_without_duplicate_audit(
+        self,
+    ) -> None:
+        audited: list[object] = []
+        service = WorkflowTaskService(
+            paper=None,  # type: ignore[arg-type]
+            market_scan=None,  # type: ignore[arg-type]
+            market_analyzer=None,  # type: ignore[arg-type]
+            daily_analyzer=None,  # type: ignore[arg-type]
+            market_reporter=None,  # type: ignore[arg-type]
+            paper_reporter=None,  # type: ignore[arg-type]
+            daily_reporter=None,  # type: ignore[arg-type]
+            failure_reporter=None,  # type: ignore[arg-type]
+            audit=lambda log: (audited.append(log), "run-1")[1],
+        )
+        from toss_trader.llm import LlmResult
+
+        fake_anthropic = LlmResult(
+            content="최종 판정 OK",
+            provider="anthropic",
+            model="claude-opus-5-5",
+            prompt_tokens=100,
+            completion_tokens=20,
+            total_tokens=120,
+        )
+        fake_gemini = LlmResult(
+            content="거시 판단 OK",
+            provider="gemini",
+            model="gemini-3.8-flash",
+            prompt_tokens=80,
+            completion_tokens=15,
+            total_tokens=95,
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "ANTHROPIC_API_KEY": "sk-ant-test-key-1234567890",
+                    "GEMINI_API_KEY": "AIza-test-gemini-key-1234567890",
+                },
+                clear=False,
+            ),
+            patch(
+                "toss_trader.llm.AnthropicAnalyzer.complete",
+                return_value=fake_anthropic,
+            ),
+            patch(
+                "toss_trader.llm.GeminiAnalyzer.complete",
+                return_value=fake_gemini,
+            ),
+        ):
+            anth = service.run(
+                "/workflow/daily-panel-llm",
+                {
+                    "provider": "anthropic",
+                    "model": "claude-opus-5-5",
+                    "role": "final judge",
+                    "prompt": "judge prompt",
+                    "maxTokens": 3072,
+                },
+            )
+            gem = service.run(
+                "/workflow/daily-panel-llm",
+                {
+                    "provider": "gemini",
+                    "model": "gemini-3.8-flash",
+                    "role": "Risk Manager",
+                    "prompt": "macro prompt",
+                    "maxTokens": 2048,
+                },
+            )
+
+        self.assertEqual(anth["provider"], "anthropic")
+        self.assertEqual(anth["model"], "claude-opus-5-5")
+        self.assertEqual(anth["content"], "최종 판정 OK")
+        self.assertEqual(anth["totalTokens"], 120)
+        self.assertEqual(gem["provider"], "gemini")
+        self.assertEqual(gem["model"], "gemini-3.8-flash")
+        self.assertEqual(gem["content"], "거시 판단 OK")
+        self.assertEqual(gem["totalTokens"], 95)
+        self.assertEqual(audited, [])
+
     def test_market_session_uses_toss_calendar_for_schedule_gate(self) -> None:
         checked_at: list[datetime] = []
         now = datetime(2026, 8, 15, 0, 0, tzinfo=UTC)

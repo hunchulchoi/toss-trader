@@ -4,6 +4,7 @@ import html
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -984,7 +985,7 @@ class WorkflowTaskService:
         except Exception as error:
             self._audit_flow(path, payload, started_at, error=error)
             raise
-        if path != "/workflow/daily-panel-claim":
+        if path not in {"/workflow/daily-panel-claim", "/workflow/daily-panel-llm"}:
             self._audit_flow(path, payload, started_at, result=result)
         return result
 
@@ -1035,6 +1036,8 @@ class WorkflowTaskService:
             return self._enqueue_hourly_panel(payload)
         if path == "/workflow/daily-panel-claim":
             return self._claim_daily_panel()
+        if path == "/workflow/daily-panel-llm":
+            return self._complete_daily_panel_llm(payload)
         if path == "/workflow/daily-panel-opinion":
             return self._record_daily_panel_opinion(payload)
         if path == "/workflow/daily-panel-complete":
@@ -1377,6 +1380,86 @@ class WorkflowTaskService:
             }
         )
         return {"ok": False, "panelId": panel_id, "reported": reported}
+
+    def _complete_daily_panel_llm(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from .llm import (
+            DEFAULT_ANTHROPIC_MODEL,
+            DEFAULT_GEMINI_MODEL,
+            AnthropicAnalyzer,
+            GeminiAnalyzer,
+        )
+
+        provider = _required_panel_text(payload.get("provider"), "provider").lower()
+        if provider not in {"anthropic", "gemini"}:
+            raise ValueError("provider must be anthropic or gemini")
+        prompt = _required_panel_text(payload.get("prompt"), "prompt")
+        role = _required_panel_text(payload.get("role"), "role")[:120]
+        raw_model = str(payload.get("model") or "").strip()
+        if not raw_model:
+            raw_model = (
+                DEFAULT_ANTHROPIC_MODEL
+                if provider == "anthropic"
+                else DEFAULT_GEMINI_MODEL
+            )
+        if not re.fullmatch(r"[A-Za-z0-9._-]{2,80}", raw_model):
+            raise ValueError("model contains unsupported characters")
+        raw_max_tokens = payload.get("maxTokens", 2048)
+        if isinstance(raw_max_tokens, bool) or not isinstance(raw_max_tokens, int):
+            raise TypeError("maxTokens must be an integer")
+        max_tokens = max(64, min(raw_max_tokens, 4096))
+        raw_limit = payload.get("contentLimit", 5000)
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+            raise TypeError("contentLimit must be an integer")
+        content_limit = max(200, min(raw_limit, 8000))
+        system_prompt = (
+            "You are a disciplined Korean equity paper-trading analyst. "
+            "Follow the user prompt concisely and use only the supplied facts."
+        )
+        started_at = self._clock()
+        if provider == "anthropic":
+            api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+            if len(api_key) < 16:
+                raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+            client = AnthropicAnalyzer(
+                api_key=api_key,
+                model=raw_model,
+                system_prompt=system_prompt,
+                timeout_seconds=120,
+                max_tokens=max_tokens,
+            )
+        else:
+            api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+            if len(api_key) < 16:
+                raise RuntimeError("GEMINI_API_KEY is not configured")
+            client = GeminiAnalyzer(
+                api_key=api_key,
+                model=raw_model,
+                system_prompt=system_prompt,
+                timeout_seconds=120,
+                max_tokens=max_tokens,
+            )
+        llm_result = client.complete(prompt)
+        finished_at = self._clock()
+        content = llm_result.content.strip()[:content_limit]
+        if not content:
+            raise RuntimeError(f"{provider} panel response was empty")
+        total_tokens = max(
+            llm_result.total_tokens,
+            llm_result.prompt_tokens + llm_result.completion_tokens,
+        )
+        return {
+            "role": role,
+            "provider": provider,
+            "model": llm_result.model or raw_model,
+            "content": content,
+            "startedAt": started_at.isoformat(),
+            "finishedAt": finished_at.isoformat(),
+            "promptTokens": llm_result.prompt_tokens,
+            "completionTokens": llm_result.completion_tokens,
+            "totalTokens": total_tokens,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+        }
 
     def _record_hourly_watch(
         self,
