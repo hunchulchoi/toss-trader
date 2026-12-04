@@ -7,6 +7,13 @@
 
 ## 2026-12-04
 
+### 일일 패널 Judge/Macro 호출을 `automation` 내부 프록시(`/workflow/daily-panel-llm`)로 전환
+
+- 원인: Hermes 0.23.6의 크론 스크립트 보안 필터(`build_subprocess_env`, GHSA-rhgp-j443-p4rf)가 `terminal.env_passthrough`에서도 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`를 차단해, 11:50·15:40 패널에서 `gemini`가 Cursor로 폴백되고 `judge:hermes`가 구 Codex CLI로 떨어지며 `exit 1` 실패했다
+- 수정: Hermes 보안 정책을 유지한 채 `automation.py`에 내부 전용 `/workflow/daily-panel-llm`(중복 audit 제외)을 추가하고, `automation/hermes-panel-runner.py`가 크론 샌드박스에서 API 키가 없을 때 자동으로 `http://toss-trader-automation:8088/workflow/daily-panel-llm`을 호출하도록 변경했다(최후 CLI 폴백도 `anthropic` 프로바이더로 교체). 단위 테스트 497건 통과, `ruff check` 0건(커밋 `09217eb`)
+- 배포 시각: 2026-12-04 18:02 KST `toss-trader-automation-1` 재빌드·재기동(`healthy`, `restarts=0`, `TRADING_ENABLED=false`) 및 `hermes:/opt/data/scripts/toss-trader-daily-panel.py` 동기화(SHA-256 일치). 실제 `build_subprocess_env(strip_launch_profile=True)` 환경(`ANTHROPIC_API_KEY=False`, `GEMINI_API_KEY=False`)에서 `gemini-3.8-flash` 및 `claude-opus-5-5` 실호출 `OK` 검증 완료
+- 기록 시각: 2026-12-04 18:03 KST
+
 ### `toss.dgst.me` (`/api/timeline`) 1분봉 조회 범위 최적화 (`13~18s → 0.9s`)
 
 - `PostgresPaperTimelineStore.payload()`(`paper_timeline.py`)가 매 요청마다 보유 종목 `mark_rows`(날짜 무제한, ~9만 행)와 `momentum_minute_rows`(36종목 × 8월 이후 전체 기간, ~65만 행)를 통째로 읽어 `/api/timeline`이 13~18초 지연되던 문제를 수정했다. `mark_rows`는 최초 체결일 기준(`1m >= first_fill_start`, `1d >= first_fill_start - 30d`)으로, `momentum_minute_rows`는 `_momentum_log_pairs()`로 실제 `(symbol, session_date)` 쌍만 `JOIN` 조회하도록 제한했다. 단위 테스트 496건 통과, `ruff check` 0건(커밋 `cd50593`)
