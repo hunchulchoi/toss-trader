@@ -320,6 +320,91 @@ class PitCollectorTest(unittest.TestCase):
         self.assertEqual(calls, 2)
         self.assertEqual(sleeps[0], 60.0)
 
+    def test_serve_pit_collector_retries_after_10m_and_stops_after_3_failures(
+        self,
+    ) -> None:
+        fixed_now = datetime(2026, 12, 4, 19, 20, tzinfo=SEOUL)
+        expected_next_run = seconds_until_next_run(fixed_now)
+        calls = 0
+        sleeps: list[float] = []
+        exception_reports: list[Exception] = []
+
+        def _always_fail(_: datetime) -> PitCollectionResult:
+            nonlocal calls
+            calls += 1
+            raise OSError("timed out")
+
+        def _custom_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 3:
+                raise StopIteration
+
+        with self.assertRaises(StopIteration):
+            serve_pit_collector(
+                _always_fail,
+                once=False,
+                report_exception=exception_reports.append,
+                sleep_fn=_custom_sleep,
+                now_fn=lambda: fixed_now,
+            )
+
+        self.assertEqual(calls, 3)
+        self.assertEqual(len(exception_reports), 3)
+        self.assertEqual(sleeps, [600.0, 600.0, expected_next_run])
+
+    def test_serve_pit_collector_resets_failures_after_success_or_exhaustion(
+        self,
+    ) -> None:
+        fixed_now = datetime(2026, 12, 4, 19, 20, tzinfo=SEOUL)
+        expected_next_run = seconds_until_next_run(fixed_now)
+        success_result = PitCollectionResult(
+            started_at="2026-12-04T10:20:00+00:00",
+            universe_rows=10,
+            event_rows=2,
+            future_sessions=(),
+        )
+        calls = 0
+        sleeps: list[float] = []
+
+        def _flaky(_: datetime) -> PitCollectionResult:
+            nonlocal calls
+            calls += 1
+            if calls in {1, 2, 4, 5, 6}:
+                raise OSError("timed out")
+            return success_result
+
+        def _custom_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) >= 6:
+                raise StopIteration
+
+        with self.assertRaises(StopIteration):
+            serve_pit_collector(
+                _flaky,
+                once=False,
+                sleep_fn=_custom_sleep,
+                now_fn=lambda: fixed_now,
+            )
+
+        self.assertEqual(calls, 6)
+        self.assertEqual(
+            sleeps,
+            [
+                600.0,
+                600.0,
+                expected_next_run,
+                600.0,
+                600.0,
+                expected_next_run,
+            ],
+        )
+
+    def test_serve_pit_collector_validates_retry_parameters(self) -> None:
+        with self.assertRaises(ValueError):
+            serve_pit_collector(lambda _: None, max_error_attempts=0)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            serve_pit_collector(lambda _: None, error_retry_delay=0.0)  # type: ignore[arg-type]
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,12 +141,20 @@ def serve_pit_collector(
     once: bool = False,
     report_failure: Callable[[PitCollectionResult], None] | None = None,
     report_exception: Callable[[Exception], None] | None = None,
-    error_retry_delay: float = 300.0,
+    error_retry_delay: float = 600.0,
+    max_error_attempts: int = 3,
     sleep_fn: Callable[[float], None] = sleep,
+    now_fn: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> None:
+    if max_error_attempts <= 0:
+        raise ValueError("max_error_attempts must be positive")
+    if error_retry_delay <= 0:
+        raise ValueError("error_retry_delay must be positive")
+    consecutive_failures = 0
     while True:
         try:
-            result = run_once(datetime.now(UTC))
+            result = run_once(now_fn())
+            consecutive_failures = 0
             print(json.dumps(asdict(result), ensure_ascii=False), flush=True)
             if result.flow_failures and report_failure is not None:
                 try:
@@ -155,15 +163,24 @@ def serve_pit_collector(
                     logger.exception("KIS flow failure alert could not be sent")
             if once:
                 return
-            sleep_fn(seconds_until_next_run(datetime.now(UTC)))
+            sleep_fn(seconds_until_next_run(now_fn()))
         except (OSError, RuntimeError, TypeError, ValueError) as error:
-            logger.exception("PIT collector run failed")
+            consecutive_failures += 1
+            retries_exhausted = consecutive_failures >= max_error_attempts
+            logger.exception(
+                "PIT collector run failed (attempt %d/%d)",
+                consecutive_failures,
+                max_error_attempts,
+            )
             print(
                 json.dumps(
                     {
                         "ok": False,
                         "error": str(error),
                         "stage": "pit-collection",
+                        "attempt": consecutive_failures,
+                        "max_attempts": max_error_attempts,
+                        "retries_exhausted": retries_exhausted,
                     },
                     ensure_ascii=False,
                 ),
@@ -177,5 +194,17 @@ def serve_pit_collector(
                     logger.exception("PIT collection exception alert could not be sent")
             if once:
                 raise
-            delay = min(error_retry_delay, seconds_until_next_run(datetime.now(UTC)))
-            sleep_fn(max(1.0, delay))
+            next_run_delay = seconds_until_next_run(now_fn())
+            if retries_exhausted:
+                logger.warning(
+                    "PIT collector reached %d consecutive failures; "
+                    "stopping retries until next scheduled run",
+                    max_error_attempts,
+                )
+                consecutive_failures = 0
+                sleep_fn(max(1.0, next_run_delay))
+            elif next_run_delay <= error_retry_delay:
+                consecutive_failures = 0
+                sleep_fn(max(1.0, next_run_delay))
+            else:
+                sleep_fn(max(1.0, error_retry_delay))

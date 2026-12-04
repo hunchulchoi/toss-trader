@@ -7,6 +7,12 @@
 
 ## 2026-12-04
 
+### `pit-collector` 데몬 오류 재시도를 10분 간격·최대 3회로 제한
+
+- 원인: `serve_pit_collector`(`pit_collector.py`)가 외부 API 연결 타임아웃 등 일시 오류 시 고정 300초 간격으로 횟수 제한 없이 재시도해, KIS OpenAPI 게이트웨이 장애 시 약 6분 30초마다 `TossTraderPitCollectionFailure` firing/resolved 알림이 반복됐다
+- 수정: 기본 재시도 대기를 `error_retry_delay=600.0`(10분)으로 늘리고 `max_error_attempts=3`을 도입했다. 3회 연속 실패하면 현재 실행 주기의 재시도를 중단(`retries_exhausted: true`)하고 실패 카운터를 초기화한 뒤 다음 정기 수집 시각(`00:10`/`18:30 KST`)까지 대기한다(`restart: unless-stopped` 크래시 루프 방지). `once=True` 단일 실행 모드의 즉시 예외 전파 동작은 유지했다. 단위 테스트 500건 통과, `ruff check` 0건(미배포 상태)
+- 기록 시각: 2026-12-04 19:58 KST
+
 ### 일일 패널 Judge/Macro 호출을 `automation` 내부 프록시(`/workflow/daily-panel-llm`)로 전환
 
 - 원인: Hermes 0.23.6의 크론 스크립트 보안 필터(`build_subprocess_env`, GHSA-rhgp-j443-p4rf)가 `terminal.env_passthrough`에서도 `ANTHROPIC_API_KEY`·`GEMINI_API_KEY`를 차단해, 11:50·15:40 패널에서 `gemini`가 Cursor로 폴백되고 `judge:hermes`가 구 Codex CLI로 떨어지며 `exit 1` 실패했다
