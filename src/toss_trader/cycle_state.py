@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
 
+from .repository import postgres_add_column_if_missing_sql
+
 RUN_STATUSES = frozenset({"running", "succeeded", "partial_failure", "failed"})
 
 
@@ -295,10 +297,16 @@ class PostgresCycleStateStore:
         with self._connection.cursor() as cursor:
             cursor.execute(POSTGRES_SCHEMA)
             cursor.execute(
-                "ALTER TABLE paper_cycle_runs ADD COLUMN IF NOT EXISTS portfolio_id TEXT NOT NULL DEFAULT 'legacy'"
+                postgres_add_column_if_missing_sql(
+                    "paper_cycle_runs",
+                    "portfolio_id",
+                    "TEXT NOT NULL DEFAULT 'legacy'",
+                )
             )
             cursor.execute(
-                "ALTER TABLE paper_cycle_runs ADD COLUMN IF NOT EXISTS cycle_insight TEXT"
+                postgres_add_column_if_missing_sql(
+                    "paper_cycle_runs", "cycle_insight", "TEXT"
+                )
             )
             cursor.execute(POSTGRES_INDEX)
         self._connection.commit()

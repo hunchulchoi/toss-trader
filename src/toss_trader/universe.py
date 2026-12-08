@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from .market_data import MarketCollector
 from .models import Candle
-from .repository import MarketRepository
+from .repository import MarketRepository, postgres_add_column_if_missing_sql
 from .risk import (
     RiskDecision,
     RiskManager,
@@ -185,11 +185,6 @@ CREATE INDEX IF NOT EXISTS dynamic_universe_runs_time_idx
 ON dynamic_universe_runs (evaluated_at DESC);
 CREATE INDEX IF NOT EXISTS dynamic_universe_decisions_run_idx
 ON dynamic_universe_decisions (run_id, selected, score DESC)
-;
-ALTER TABLE dynamic_universe_decisions
-ADD COLUMN IF NOT EXISTS eligible_rank INTEGER;
-ALTER TABLE dynamic_universe_runs
-ADD COLUMN IF NOT EXISTS ranking_source TEXT
 """
 
 
@@ -754,6 +749,16 @@ class PostgresUniverseStore:
             for statement in POSTGRES_SCHEMA.split(";"):
                 if statement.strip():
                     cursor.execute(statement)
+            cursor.execute(
+                postgres_add_column_if_missing_sql(
+                    "dynamic_universe_decisions", "eligible_rank", "INTEGER"
+                )
+            )
+            cursor.execute(
+                postgres_add_column_if_missing_sql(
+                    "dynamic_universe_runs", "ranking_source", "TEXT"
+                )
+            )
         self._connection.commit()
 
     def close(self) -> None:

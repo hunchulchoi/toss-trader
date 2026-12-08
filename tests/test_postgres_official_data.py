@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import unittest
 
-from toss_trader.official_data import OfficialDataRepository, _postgres_sql
+from toss_trader.official_data import (
+    OfficialDataRepository,
+    _PostgresConnectionAdapter,
+    _postgres_sql,
+)
+from toss_trader.repository import postgres_add_column_if_missing_sql
 
 
 class FakeCursor:
@@ -105,6 +110,58 @@ class PostgresOfficialDataRepositoryTest(unittest.TestCase):
 
         repository.close()
         self.assertTrue(connection.closed)
+
+    def test_postgres_adapter_enables_autocommit_and_uses_explicit_transactions(
+        self,
+    ) -> None:
+        events: list[str] = []
+
+        class FakeTransaction:
+            def __enter__(self) -> FakeTransaction:
+                events.append("tx_enter")
+                return self
+
+            def __exit__(
+                self, error_type: object, error: object, traceback: object
+            ) -> None:
+                events.append("tx_rollback" if error_type else "tx_commit")
+
+        class AutocommitFakeConnection(FakeConnection):
+            def __init__(self) -> None:
+                super().__init__()
+                self.autocommit = False
+
+            def transaction(self) -> FakeTransaction:
+                return FakeTransaction()
+
+        raw = AutocommitFakeConnection()
+        adapter = _PostgresConnectionAdapter(raw)
+
+        self.assertTrue(raw.autocommit)
+        adapter.execute("SELECT symbol FROM market_symbols")
+        self.assertEqual(events, [])
+
+        with adapter:
+            adapter.execute("INSERT INTO t VALUES (?)", ("a",))
+        self.assertEqual(events, ["tx_enter", "tx_commit"])
+
+        with self.assertRaises(RuntimeError):
+            with adapter:
+                raise RuntimeError("boom")
+        self.assertEqual(events, ["tx_enter", "tx_commit", "tx_enter", "tx_rollback"])
+
+    def test_add_column_sql_guards_alter_table_with_information_schema(self) -> None:
+        sql = postgres_add_column_if_missing_sql(
+            "market_symbols", "cluster_id", "TEXT NOT NULL DEFAULT 'UNKNOWN'"
+        )
+        self.assertIn("DO $$", sql)
+        self.assertIn("information_schema.columns", sql)
+        self.assertIn("table_name = 'market_symbols'", sql)
+        self.assertIn("column_name = 'cluster_id'", sql)
+        self.assertIn(
+            "ALTER TABLE market_symbols ADD COLUMN IF NOT EXISTS cluster_id TEXT NOT NULL DEFAULT 'UNKNOWN'",
+            sql,
+        )
 
 
 if __name__ == "__main__":

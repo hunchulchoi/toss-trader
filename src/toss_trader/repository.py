@@ -98,6 +98,24 @@ ON market_candles (symbol, interval, timestamp DESC)
 """
 
 
+def postgres_add_column_if_missing_sql(
+    table: str, column: str, definition: str
+) -> str:
+    return (
+        "DO $$ "
+        "BEGIN "
+        "IF NOT EXISTS ("
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = current_schema() "
+        f"AND table_name = '{table}' "
+        f"AND column_name = '{column}'"
+        ") THEN "
+        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}; "
+        "END IF; "
+        "END $$"
+    )
+
+
 class SqliteMarketRepository:
     def __init__(self, database_path: str) -> None:
         if database_path != ":memory:":
@@ -313,7 +331,11 @@ class PostgresMarketRepository:
             cursor.execute(POSTGRES_SCHEMA)
             cursor.execute(POSTGRES_SYMBOL_SCHEMA)
             cursor.execute(
-                "ALTER TABLE market_symbols ADD COLUMN IF NOT EXISTS cluster_id TEXT NOT NULL DEFAULT 'UNKNOWN'"
+                postgres_add_column_if_missing_sql(
+                    "market_symbols",
+                    "cluster_id",
+                    "TEXT NOT NULL DEFAULT 'UNKNOWN'",
+                )
             )
             cursor.execute(POSTGRES_INDEX)
         self._connection.commit()

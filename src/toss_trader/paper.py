@@ -11,6 +11,7 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from .models import PaperFill, Side, TradeSignal, V2PositionPlan
+from .repository import postgres_add_column_if_missing_sql
 from .risk import RiskContext, RiskDecision
 
 
@@ -1349,19 +1350,33 @@ class PostgresPaperLedger:
                 cursor.execute(POSTGRES_RISK_DECISION_SCHEMA)
                 cursor.execute(POSTGRES_RISK_DECISION_INDEX)
                 cursor.execute(
-                    "ALTER TABLE paper_fills ADD COLUMN IF NOT EXISTS portfolio_id TEXT NOT NULL DEFAULT 'legacy'"
+                    postgres_add_column_if_missing_sql(
+                        "paper_fills",
+                        "portfolio_id",
+                        "TEXT NOT NULL DEFAULT 'legacy'",
+                    )
                 )
                 cursor.execute(
-                    "ALTER TABLE paper_fills ADD COLUMN IF NOT EXISTS fill_sequence BIGSERIAL"
+                    postgres_add_column_if_missing_sql(
+                        "paper_fills", "fill_sequence", "BIGSERIAL"
+                    )
                 )
                 cursor.execute(
-                    "ALTER TABLE paper_fills ADD COLUMN IF NOT EXISTS commission NUMERIC NOT NULL DEFAULT 0"
+                    postgres_add_column_if_missing_sql(
+                        "paper_fills", "commission", "NUMERIC NOT NULL DEFAULT 0"
+                    )
                 )
                 cursor.execute(
-                    "ALTER TABLE paper_fills ADD COLUMN IF NOT EXISTS tax NUMERIC NOT NULL DEFAULT 0"
+                    postgres_add_column_if_missing_sql(
+                        "paper_fills", "tax", "NUMERIC NOT NULL DEFAULT 0"
+                    )
                 )
                 cursor.execute(
-                    "ALTER TABLE paper_risk_decisions ADD COLUMN IF NOT EXISTS portfolio_id TEXT NOT NULL DEFAULT 'legacy'"
+                    postgres_add_column_if_missing_sql(
+                        "paper_risk_decisions",
+                        "portfolio_id",
+                        "TEXT NOT NULL DEFAULT 'legacy'",
+                    )
                 )
                 cursor.execute(POSTGRES_AUTOMATION_RUN_SCHEMA)
                 cursor.execute(POSTGRES_AUTOMATION_RUN_INDEX)
@@ -1372,12 +1387,18 @@ class PostgresPaperLedger:
                 cursor.execute(POSTGRES_PORTFOLIO_DAILY_BASELINE_SCHEMA)
                 cursor.execute(POSTGRES_V2_POSITION_PLAN_SCHEMA)
                 cursor.execute(
-                    "ALTER TABLE paper_v2_position_plans "
-                    "ADD COLUMN IF NOT EXISTS cluster_id TEXT NOT NULL DEFAULT 'UNKNOWN'"
+                    postgres_add_column_if_missing_sql(
+                        "paper_v2_position_plans",
+                        "cluster_id",
+                        "TEXT NOT NULL DEFAULT 'UNKNOWN'",
+                    )
                 )
                 cursor.execute(
-                    "ALTER TABLE paper_v2_position_plans "
-                    "ADD COLUMN IF NOT EXISTS signal_close NUMERIC NOT NULL DEFAULT 1"
+                    postgres_add_column_if_missing_sql(
+                        "paper_v2_position_plans",
+                        "signal_close",
+                        "NUMERIC NOT NULL DEFAULT 1",
+                    )
                 )
                 for col, col_type in (
                     ("target_price", "NUMERIC"),
@@ -1387,8 +1408,9 @@ class PostgresPaperLedger:
                     ("max_hold_sessions", "INTEGER"),
                 ):
                     cursor.execute(
-                        f"ALTER TABLE paper_v2_position_plans "
-                        f"ADD COLUMN IF NOT EXISTS {col} {col_type}"
+                        postgres_add_column_if_missing_sql(
+                            "paper_v2_position_plans", col, col_type
+                        )
                     )
                 if self._portfolio_id in {"rule", "hermes"}:
                     cursor.execute(

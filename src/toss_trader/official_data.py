@@ -18,6 +18,7 @@ from zipfile import ZipFile
 from zoneinfo import ZoneInfo
 
 from .client import HttpRequest, Transport, UrllibTransport
+from .repository import postgres_add_column_if_missing_sql
 
 SEOUL = ZoneInfo("Asia/Seoul")
 OPENDART_BASE_URL = "https://opendart.fss.or.kr/api"
@@ -451,6 +452,9 @@ class _PostgresConnectionAdapter:
     def __init__(self, connection: Any) -> None:
         self._connection = connection
         self.total_changes = 0
+        self._tx_stack: list[Any] = []
+        if hasattr(connection, "autocommit") and hasattr(connection, "transaction"):
+            connection.autocommit = True
 
     def execute(self, sql: str, parameters: Sequence[object] = ()) -> Any:
         return self._connection.execute(_postgres_sql(sql), parameters)
@@ -468,9 +472,19 @@ class _PostgresConnectionAdapter:
         self._connection.close()
 
     def __enter__(self) -> Self:
+        if getattr(self._connection, "autocommit", False) and hasattr(
+            self._connection, "transaction"
+        ):
+            tx = self._connection.transaction()
+            tx.__enter__()
+            self._tx_stack.append(tx)
         return self
 
     def __exit__(self, error_type: object, error: object, traceback: object) -> None:
+        if self._tx_stack:
+            tx = self._tx_stack.pop()
+            tx.__exit__(error_type, error, traceback)
+            return
         if error_type is None:
             self._connection.commit()
         else:
@@ -544,20 +558,25 @@ class OfficialDataRepository:
             self._connection.execute(schema)
         if self._backend == "postgresql":
             self._connection.execute(
-                "ALTER TABLE market_events_pit_v2 "
-                "ADD COLUMN IF NOT EXISTS blocked_through TEXT"
+                postgres_add_column_if_missing_sql(
+                    "market_events_pit_v2", "blocked_through", "TEXT"
+                )
             )
             self._connection.execute(
-                "ALTER TABLE market_events_pit_v2 ADD COLUMN IF NOT EXISTS "
-                "is_entry_blocking INTEGER NOT NULL DEFAULT 0"
+                postgres_add_column_if_missing_sql(
+                    "market_events_pit_v2",
+                    "is_entry_blocking",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )
             )
             for name in (
                 "owner_equity", "listed_share_count", "bps", "reference_price",
                 "trailing_per", "pbr", "bps_method",
             ):
                 self._connection.execute(
-                    "ALTER TABLE market_valuation_snapshots_v2 "
-                    f"ADD COLUMN IF NOT EXISTS {name} TEXT"
+                    postgres_add_column_if_missing_sql(
+                        "market_valuation_snapshots_v2", name, "TEXT"
+                    )
                 )
             for index in OFFICIAL_INDEXES:
                 self._connection.execute(index)

@@ -5,6 +5,15 @@
 쓴다. 배포 시각이 다르면 실제 배포 시각을 별도로 쓴다.
 매매 권고 아님.
 
+## 2026-12-08
+
+### PostgreSQL `market_symbols` 락 누적·커넥션 누수 및 타임라인 타임아웃 수정
+
+- 원인: `toss-trader-pit-collector-1`(`OfficialDataRepository`)의 장수 `psycopg` 연결이 `autocommit=False` 상태로 `flow_collection_symbols()` 조회 후 외부 API 오류(`HTTP 403`)를 만나 `idle in transaction` 상태로 `market_symbols` `AccessShareLock`을 계속 점유했다. 동시에 5분 주기 `run-paper-cycle` 등이 초기화마다 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`를 무조건 실행해 `AccessExclusiveLock` 대기열이 22개 이상 누적되고 `GET /api/timeline`까지 10초 `statement_timeout`으로 실패했다
+- 수정: `_PostgresConnectionAdapter`(`official_data.py`)에서 실제 `psycopg` 연결에 `autocommit=True`를 켜고 `with self._connection:` 쓰기 블록에서만 명시적 `transaction()`을 사용하도록 변경해 읽기 조회가 `idle in transaction`을 남기지 않게 했다. 또한 `repository.py`에 `postgres_add_column_if_missing_sql()`을 추가하고 5개 PostgreSQL 저장소(`repository.py`, `official_data.py`, `paper.py`, `cycle_state.py`, `universe.py`)의 `ALTER TABLE`을 `information_schema.columns` 사전 확인 기반 `DO $$` 블록으로 감싸 기존 스키마에서 `AccessExclusiveLock`을 요청하지 않도록 수정했다. 단위 테스트 502건 통과
+- 배포 시각: 2026-12-08 13:27 KST Infisical prod(`--no-deps`)로 `toss-trader-pit-collector-1`, `toss-trader-automation-1` 재빌드·재생성(`TRADING_ENABLED=false`, `automation` `healthy`). `pit-collector`의 `HTTP 403` 재발 직후에도 세션 상태 `idle`, 미승인/`AccessExclusiveLock` 0건, `GET /api/timeline` HTTP `200`(`1.49s`) 확인
+- 기록 시각: 2026-12-08 13:28 KST
+
 ## 2026-12-04
 
 ### `pit-collector` 데몬 오류 재시도를 10분 간격·최대 3회로 제한
