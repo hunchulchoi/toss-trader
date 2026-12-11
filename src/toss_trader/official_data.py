@@ -23,8 +23,8 @@ from .repository import postgres_add_column_if_missing_sql
 SEOUL = ZoneInfo("Asia/Seoul")
 OPENDART_BASE_URL = "https://opendart.fss.or.kr/api"
 DATAGO_PRICE_URL = (
-    "https://apis.data.go.kr/1160100/service/"
-    "GetStockSecuritiesInfoService/getStockPriceInfo"
+    "https://apis.data.go.kr/1160100/"
+    "GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2"
 )
 
 FINANCIAL_SCHEMA = """
