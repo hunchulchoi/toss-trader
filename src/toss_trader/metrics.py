@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -15,6 +15,15 @@ from .cycle_state import PaperCycleRun
 
 RUN_STATUSES = ("running", "succeeded", "partial_failure", "failed")
 COMPLETED_RUN_STATUSES = ("succeeded", "partial_failure", "failed")
+# Archived ledgers (for example rule-v2-20261203) stay in the tables but must not
+# leak into live paper gauges.
+ACTIVE_PORTFOLIOS = ("rule", "hermes")
+ACTIVE_FILLS_SQL = """
+SELECT portfolio_id, symbol, side, quantity, notional, commission, tax
+FROM paper_fills
+WHERE portfolio_id IN ('rule', 'hermes')
+ORDER BY portfolio_id, symbol
+"""
 
 LATEST_RUN_SQL = """
 SELECT run_id, started_at, finished_at, status, interval,
@@ -28,13 +37,20 @@ LIMIT 1
 
 
 @dataclass(frozen=True, slots=True)
+class PaperPortfolioMetrics:
+    fill_count: int = 0
+    position_quantities: Mapping[str, Decimal] = field(default_factory=dict)
+    cash_change: Decimal = Decimal(0)
+
+
+@dataclass(frozen=True, slots=True)
 class MetricsSnapshot:
     generated_at: datetime
     latest_run: PaperCycleRun | None
     run_counts: dict[str, int]
-    paper_fill_count: int
-    position_quantities: dict[str, Decimal]
-    paper_cash_change: Decimal = Decimal(0)
+    paper_portfolios: Mapping[str, PaperPortfolioMetrics] = field(
+        default_factory=dict
+    )
     kr_calendar_ok: int = 1
     kr_intraday_cycle_expected: int = 1
 
@@ -66,24 +82,14 @@ class SqliteMetricsStore:
             count_rows = self._connection.execute(
                 "SELECT status, COUNT(*) FROM paper_cycle_runs GROUP BY status"
             ).fetchall()
-            fill_row = self._connection.execute(
-                "SELECT COUNT(*) FROM paper_fills"
-            ).fetchone()
-            position_rows = self._connection.execute(
-                "SELECT symbol, side, quantity FROM paper_fills ORDER BY symbol"
-            ).fetchall()
-            cash_rows = self._connection.execute(
-                "SELECT side, notional, commission, tax FROM paper_fills"
-            ).fetchall()
+            fill_rows = self._connection.execute(ACTIVE_FILLS_SQL).fetchall()
         except sqlite3.Error as error:
             raise RuntimeError("SQLite metrics query failed") from error
         return MetricsSnapshot(
             generated_at=generated_at,
             latest_run=_run_from_row(latest_row) if latest_row else None,
             run_counts=_run_counts(count_rows),
-            paper_fill_count=int(fill_row[0]) if fill_row else 0,
-            position_quantities=_sqlite_positions(position_rows),
-            paper_cash_change=_paper_cash_change(cash_rows),
+            paper_portfolios=_paper_portfolios(fill_rows),
         )
 
 
@@ -131,26 +137,8 @@ class PostgresMetricsStore:
                     "SELECT status, COUNT(*) FROM paper_cycle_runs GROUP BY status"
                 )
                 count_rows = cursor.fetchall()
-                cursor.execute("SELECT COUNT(*) FROM paper_fills")
-                fill_row = cursor.fetchone()
-                cursor.execute(
-                    """
-                    SELECT symbol, COALESCE(SUM(
-                        CASE WHEN side = 'BUY' THEN quantity ELSE -quantity END
-                    ), 0)
-                    FROM paper_fills
-                    GROUP BY symbol
-                    HAVING COALESCE(SUM(
-                        CASE WHEN side = 'BUY' THEN quantity ELSE -quantity END
-                    ), 0) <> 0
-                    ORDER BY symbol
-                    """
-                )
-                position_rows = cursor.fetchall()
-                cursor.execute(
-                    "SELECT side, notional, commission, tax FROM paper_fills"
-                )
-                cash_rows = cursor.fetchall()
+                cursor.execute(ACTIVE_FILLS_SQL)
+                fill_rows = cursor.fetchall()
         except self._database_error as error:
             self._connection.rollback()
             raise RuntimeError("PostgreSQL metrics query failed") from error
@@ -159,12 +147,7 @@ class PostgresMetricsStore:
             generated_at=generated_at,
             latest_run=_run_from_row(latest_row) if latest_row else None,
             run_counts=_run_counts(count_rows),
-            paper_fill_count=int(fill_row[0]) if fill_row else 0,
-            position_quantities={
-                str(symbol): Decimal(str(quantity))
-                for symbol, quantity in position_rows
-            },
-            paper_cash_change=_paper_cash_change(cash_rows),
+            paper_portfolios=_paper_portfolios(fill_rows),
         )
 
 
@@ -239,8 +222,10 @@ def render_prometheus(
     latest = snapshot.latest_run
     present = int(latest is not None)
     success = int(latest is not None and latest.status == "succeeded")
-    available_cash = initial_cash + snapshot.paper_cash_change
-    deployed_cash = -snapshot.paper_cash_change
+    portfolios = {
+        portfolio: snapshot.paper_portfolios.get(portfolio, PaperPortfolioMetrics())
+        for portfolio in ACTIVE_PORTFOLIOS
+    }
     lines = [
         "# HELP toss_trader_up Metrics database query succeeded.",
         "# TYPE toss_trader_up gauge",
@@ -287,26 +272,62 @@ def render_prometheus(
     _append_latest(lines, latest)
     lines.extend(
         [
-            "# HELP toss_trader_paper_fills_total Persisted paper fills.",
+            "# HELP toss_trader_paper_fills_total Persisted paper fills by portfolio.",
             "# TYPE toss_trader_paper_fills_total counter",
-            f"toss_trader_paper_fills_total {snapshot.paper_fill_count}",
-            "# HELP toss_trader_paper_initial_cash_krw Paper starting cash in KRW.",
+        ]
+    )
+    lines.extend(
+        f'toss_trader_paper_fills_total{{portfolio="{portfolio}"}} {metrics.fill_count}'
+        for portfolio, metrics in portfolios.items()
+    )
+    lines.extend(
+        [
+            (
+                "# HELP toss_trader_paper_initial_cash_krw "
+                "Paper starting cash per portfolio in KRW."
+            ),
             "# TYPE toss_trader_paper_initial_cash_krw gauge",
             f"toss_trader_paper_initial_cash_krw {_number(initial_cash)}",
-            "# HELP toss_trader_paper_available_cash_krw Available paper cash in KRW.",
+            (
+                "# HELP toss_trader_paper_available_cash_krw "
+                "Available paper cash by portfolio in KRW."
+            ),
             "# TYPE toss_trader_paper_available_cash_krw gauge",
-            f"toss_trader_paper_available_cash_krw {_number(available_cash)}",
-            "# HELP toss_trader_paper_deployed_cash_krw Net paper cash deployed in KRW.",
+        ]
+    )
+    lines.extend(
+        f'toss_trader_paper_available_cash_krw{{portfolio="{portfolio}"}} '
+        f"{_number(initial_cash + metrics.cash_change)}"
+        for portfolio, metrics in portfolios.items()
+    )
+    lines.extend(
+        [
+            (
+                "# HELP toss_trader_paper_deployed_cash_krw "
+                "Net paper cash deployed by portfolio in KRW."
+            ),
             "# TYPE toss_trader_paper_deployed_cash_krw gauge",
-            f"toss_trader_paper_deployed_cash_krw {_number(deployed_cash)}",
-            "# HELP toss_trader_paper_position_quantity Open paper quantity by symbol.",
+        ]
+    )
+    lines.extend(
+        f'toss_trader_paper_deployed_cash_krw{{portfolio="{portfolio}"}} '
+        f"{_number(-metrics.cash_change)}"
+        for portfolio, metrics in portfolios.items()
+    )
+    lines.extend(
+        [
+            (
+                "# HELP toss_trader_paper_position_quantity "
+                "Open paper quantity by portfolio and symbol."
+            ),
             "# TYPE toss_trader_paper_position_quantity gauge",
         ]
     )
     lines.extend(
-        f'toss_trader_paper_position_quantity{{symbol="{_label(symbol)}"}} '
-        f"{_number(quantity)}"
-        for symbol, quantity in sorted(snapshot.position_quantities.items())
+        f'toss_trader_paper_position_quantity{{portfolio="{portfolio}",'
+        f'symbol="{_label(symbol)}"}} {_number(quantity)}'
+        for portfolio, metrics in portfolios.items()
+        for symbol, quantity in sorted(metrics.position_quantities.items())
     )
     return "\n".join(lines) + "\n"
 
@@ -423,12 +444,32 @@ def _run_counts(rows: Sequence[Sequence[object]]) -> dict[str, int]:
     return counts
 
 
-def _sqlite_positions(rows: Sequence[Sequence[object]]) -> dict[str, Decimal]:
-    positions: dict[str, Decimal] = {}
-    for symbol, side, quantity in rows:
-        signed = Decimal(str(quantity)) if side == "BUY" else -Decimal(str(quantity))
-        positions[str(symbol)] = positions.get(str(symbol), Decimal(0)) + signed
-    return {symbol: quantity for symbol, quantity in positions.items() if quantity}
+def _paper_portfolios(
+    rows: Sequence[Sequence[object]],
+) -> dict[str, PaperPortfolioMetrics]:
+    grouped: dict[str, list[Sequence[object]]] = {}
+    for row in rows:
+        grouped.setdefault(str(row[0]), []).append(row)
+    result: dict[str, PaperPortfolioMetrics] = {}
+    for portfolio, fills in grouped.items():
+        if portfolio not in ACTIVE_PORTFOLIOS:
+            continue
+        positions: dict[str, Decimal] = {}
+        for _, symbol, side, quantity, *_ in fills:
+            signed = (
+                Decimal(str(quantity)) if side == "BUY" else -Decimal(str(quantity))
+            )
+            positions[str(symbol)] = positions.get(str(symbol), Decimal(0)) + signed
+        result[portfolio] = PaperPortfolioMetrics(
+            fill_count=len(fills),
+            position_quantities={
+                symbol: quantity for symbol, quantity in positions.items() if quantity
+            },
+            cash_change=_paper_cash_change(
+                [(fill[2], fill[4], fill[5], fill[6]) for fill in fills]
+            ),
+        )
+    return result
 
 
 def _paper_cash_change(rows: Sequence[Sequence[object]]) -> Decimal:

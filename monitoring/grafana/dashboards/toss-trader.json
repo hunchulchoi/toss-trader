@@ -379,7 +379,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true
       },
       "targets": [
@@ -387,7 +387,7 @@
           "editorMode": "code",
           "expr": "toss_trader_paper_fills_total",
           "instant": false,
-          "legendFormat": "Paper fills",
+          "legendFormat": "{{portfolio}}",
           "range": true,
           "refId": "A"
         }
@@ -499,7 +499,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true
       },
       "targets": [
@@ -507,7 +507,7 @@
           "editorMode": "code",
           "expr": "toss_trader_paper_available_cash_krw",
           "instant": false,
-          "legendFormat": "Available cash",
+          "legendFormat": "{{portfolio}}",
           "range": true,
           "refId": "A"
         }
@@ -555,7 +555,7 @@
           "fields": "",
           "values": false
         },
-        "textMode": "value",
+        "textMode": "value_and_name",
         "wideLayout": true
       },
       "targets": [
@@ -563,7 +563,7 @@
           "editorMode": "code",
           "expr": "toss_trader_paper_deployed_cash_krw",
           "instant": false,
-          "legendFormat": "Deployed cash",
+          "legendFormat": "{{portfolio}}",
           "range": true,
           "refId": "A"
         }

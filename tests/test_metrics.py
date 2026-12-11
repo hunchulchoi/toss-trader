@@ -23,7 +23,20 @@ FINISHED = STARTED + timedelta(seconds=2)
 
 
 def seed_sqlite(database_path: str) -> None:
-    ledger = PaperLedger(database_path)
+    archived = PaperLedger(database_path, portfolio_id="legacy")
+    archived.execute(
+        TradeSignal(
+            signal_id="archived-buy",
+            symbol="000660",
+            side=Side.BUY,
+            reference_price=Decimal(900000),
+            quantity=Decimal(3),
+            reason="archived ledger must not leak into live gauges",
+        ),
+        executed_at=STARTED,
+    )
+    archived.close()
+    ledger = PaperLedger(database_path, portfolio_id="rule")
     ledger.execute(
         TradeSignal(
             signal_id="metrics-buy",
@@ -68,9 +81,11 @@ class SqliteMetricsStoreTest(unittest.TestCase):
         self.assertEqual(snapshot.latest_run.status, "partial_failure")
         self.assertEqual(snapshot.latest_run.daily_return_rate, Decimal("-0.04"))
         self.assertEqual(snapshot.run_counts["partial_failure"], 1)
-        self.assertEqual(snapshot.paper_fill_count, 1)
-        self.assertEqual(snapshot.position_quantities, {"005930": Decimal("1.5")})
-        self.assertEqual(snapshot.paper_cash_change, Decimal("-105015.0"))
+        self.assertEqual(set(snapshot.paper_portfolios), {"rule"})
+        rule = snapshot.paper_portfolios["rule"]
+        self.assertEqual(rule.fill_count, 1)
+        self.assertEqual(rule.position_quantities, {"005930": Decimal("1.5")})
+        self.assertEqual(rule.cash_change, Decimal("-105015.0"))
 
     def test_renders_prometheus_exposition(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -94,11 +109,22 @@ class SqliteMetricsStoreTest(unittest.TestCase):
         self.assertIn("toss_trader_cycle_last_daily_return_ratio -0.04", output)
         self.assertIn("toss_trader_cycle_last_consecutive_api_errors 3", output)
         self.assertIn(
-            'toss_trader_paper_position_quantity{symbol="005930"} 1.5', output
+            'toss_trader_paper_position_quantity{portfolio="rule",symbol="005930"} 1.5',
+            output,
         )
+        self.assertNotIn('symbol="000660"', output)
+        self.assertIn('toss_trader_paper_fills_total{portfolio="rule"} 1', output)
+        self.assertIn('toss_trader_paper_fills_total{portfolio="hermes"} 0', output)
         self.assertIn("toss_trader_paper_initial_cash_krw 1000000", output)
-        self.assertIn("toss_trader_paper_available_cash_krw 894985.0", output)
-        self.assertIn("toss_trader_paper_deployed_cash_krw 105015.0", output)
+        self.assertIn(
+            'toss_trader_paper_available_cash_krw{portfolio="rule"} 894985.0', output
+        )
+        self.assertIn(
+            'toss_trader_paper_available_cash_krw{portfolio="hermes"} 1000000', output
+        )
+        self.assertIn(
+            'toss_trader_paper_deployed_cash_krw{portfolio="rule"} 105015.0', output
+        )
         self.assertIn("toss_trader_kr_calendar_ok 0", output)
         self.assertIn("toss_trader_kr_intraday_cycle_expected 1", output)
 
@@ -223,20 +249,23 @@ class FakeMetricsCursor:
                 Decimal("0.01"),
                 None,
             )
-        if "COUNT(*) FROM paper_fills" in self.last_query:
-            return (1,)
         return None
 
     def fetchall(self) -> list[tuple]:
         if "GROUP BY status" in self.last_query:
             return [("succeeded", 1)]
-        if "GROUP BY symbol" in self.last_query:
-            return [("005930", Decimal(1))]
-        if (
-            "SELECT side, notional, commission, tax FROM paper_fills"
-            in self.last_query
-        ):
-            return [("BUY", Decimal(71000), Decimal(10), Decimal(0))]
+        if "FROM paper_fills" in self.last_query:
+            return [
+                (
+                    "hermes",
+                    "005930",
+                    "BUY",
+                    Decimal(1),
+                    Decimal(71000),
+                    Decimal(10),
+                    Decimal(0),
+                )
+            ]
         return []
 
 
@@ -281,8 +310,14 @@ class PostgresMetricsStoreTest(unittest.TestCase):
 
         self.assertEqual(received["options"], "-c default_transaction_read_only=on")
         self.assertEqual(received["connect_timeout"], 5)
-        self.assertEqual(snapshot.paper_fill_count, 1)
-        self.assertEqual(snapshot.paper_cash_change, Decimal(-71010))
+        hermes = snapshot.paper_portfolios["hermes"]
+        self.assertEqual(hermes.fill_count, 1)
+        self.assertEqual(hermes.position_quantities, {"005930": Decimal(1)})
+        self.assertEqual(hermes.cash_change, Decimal(-71010))
+        self.assertIn(
+            "portfolio_id IN ('rule', 'hermes')",
+            connection.cursor_instance.executed[-1],
+        )
         self.assertEqual(connection.rollbacks, 1)
         self.assertTrue(connection.closed)
 
