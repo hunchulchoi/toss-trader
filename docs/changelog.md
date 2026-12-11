@@ -13,8 +13,11 @@
 - **Hermes 단독 보유 종목 캔들 수집**: 공유 Rule 스냅샷에 없는 Hermes 보유 종목은 Hermes 사이클이 캔들을 수집하지 않아, 유니버스 폴백 기간(2026-12-09~12-11) 대한항공(`003490`) 1분봉이 11:50·15:40 일봉 사이클 시점에만 갱신됐다. `_collect_held_snapshot_candles`(`cli.py`)가 해당 종목을 사이클 시작 시 직접 수집하고, 실패는 종목 `error`로 남긴다
 - **장부 지표를 활성 포트폴리오로 한정**: `toss_trader_paper_*` 지표가 아카이브 장부까지 합산해 `available_cash`가 `-2,632,595`로 나오던 문제를 고쳤다. `rule`·`hermes`만 집계하고 `portfolio` 라벨을 붙였다(`fills_total`, `available_cash_krw`, `deployed_cash_krw`, `position_quantity`). Grafana `toss-trader` 대시보드 해당 패널 범례를 `{{portfolio}}`로 바꿨다
 - **어드바이저 거부 유지**: 2026-12-07 Hermes가 `296640` 진입을 `LIQUIDITY_TOO_THIN`으로 두 번 거부한 뒤 같은 `signal_id`를 세 번째 사이클에 승인했다. 비자문(non-advisory) BUY는 같은 `signal_id`에 기존 `Hermes 거부` 기록이 있으면 어드바이저를 다시 호출하지 않고 `Hermes 거부: 이전 거부 유지 — …`로 거부한다. 이 유지 거부는 사이클 특이사항 Telegram에 반복 통지하지 않는다. SELL·Hunter 자문 경로는 변동 없음
-- 검증: 단위 테스트 508건 통과, 수정 파일 `ruff check` 0건(커밋 `b1b5737`, `b0853e2`, `2895307`). 미배포 상태
+- 검증: 단위 테스트 508건 통과, 수정 파일 `ruff check` 0건(커밋 `b1b5737`, `b0853e2`, `2895307`)
 - 기록 시각: 2026-12-11 16:15 KST
+- 배포 시각: 2026-12-11 16:16 KST Infisical prod(`--no-deps`)로 `toss-trader-pit-collector-1`·`toss-trader-automation-1` 재빌드·재생성, 부재 상태였던 `toss-trader-metrics-1` 신규 생성. 세 컨테이너 `Running=true`, `RestartCount=0`, `TRADING_ENABLED=false`, `automation`·`metrics` `healthy`, 수정 6개 모듈 SHA-256 일치, automation `/healthz` 200. `pit-collector` 기동 수집 성공(유니버스 28,785행, 이벤트 792행, 수급 신규 0행·실패 0). `metrics` 출력이 장부와 일치(`available_cash` rule 585,203.07 / hermes 36,432.51). Grafana 프로비저닝 사본(`/mnt/dgst/conf/lpg-stack/grafana/provisioning/toss-trader/toss-trader.json`)을 저장소 대시보드와 동기화
+- 미확인: 장 마감 후 배포라 Hermes 단독 보유 캔들 수집과 어드바이저 거부 유지는 다음 거래일(2026-12-14) 사이클에서 실동작 확인이 필요하다. `metrics:9108`을 스크레이프하는 Prometheus는 가동 중이지 않다(compose `prometheus` 서비스 부재)
+- 기록 시각: 2026-12-11 16:19 KST
 
 ### DataGo 주식시세 엔드포인트를 `GetStockSecuritiesInfoService_V2`로 전환
 
