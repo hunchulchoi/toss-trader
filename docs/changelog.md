@@ -19,6 +19,13 @@
 - 미확인: 장 마감 후 배포라 Hermes 단독 보유 캔들 수집과 어드바이저 거부 유지는 다음 거래일(2026-12-14) 사이클에서 실동작 확인이 필요하다. `metrics:9108`을 스크레이프하는 Prometheus는 가동 중이지 않다(compose `prometheus` 서비스 부재)
 - 기록 시각: 2026-12-11 16:19 KST
 
+### Toss Prometheus(`toss-trader-prometheus-1`) 재가동
+
+- 원인: compose `prometheus` 서비스 컨테이너가 없어 `metrics:9108`을 수집하는 주체가 없었다. `TossTraderCycleStale`·`TossTraderDailyLossLimit` 등 Prometheus 기반 알림과 Grafana Prometheus 패널이 동작하지 않는 상태였다(중단 시점은 확인하지 못함)
+- 배포 시각: 2026-12-11 16:21 KST Infisical prod(`--no-deps`)로 `prometheus`만 빌드·생성(기존 `toss-trader_prometheus-data` 볼륨 사용). `Running=true`, `RestartCount=0`, 스크레이프 대상 `metrics:9108` `up`, Alertmanager `alertmanager:9093` 연결, `toss_trader_paper_available_cash_krw{portfolio}` 조회 정상
+- 미조치: Alertmanager 로그에 평문으로 남은 Telegram 봇 토큰은 Infisical 값과 가동 중 값의 해시가 동일해 아직 교체되지 않았다. 교체 후 `alertmanager` 재생성이 필요하다
+- 기록 시각: 2026-12-11 16:23 KST
+
 ### DataGo 주식시세 엔드포인트를 `GetStockSecuritiesInfoService_V2`로 전환
 
 - 원인: 공공데이터포털 `1160100/service/GetStockSecuritiesInfoService/getStockPriceInfo`가 2026-12-08부터 `HTTP 403`, 2026-12-09 18:30 KST 수집부터 `HTTP 400`(`NO_OPENAPI_SERVICE_ERROR`, 코드 12 "해당 오픈API 서비스가 없거나 폐기됨")을 반환했다. `run_pit_collection`은 유니버스 수집을 가장 먼저 수행하므로 OpenDART 이벤트와 KIS 수급 수집까지 함께 중단됐고(마지막 정상 수집 2026-12-08 03:06 KST), 이벤트 캘린더 미갱신으로 유니버스 갱신이 2026-12-09~12-11 매 사이클 실패(`candidate PIT data incomplete ...: missing:event-calendar`, `krx daily rankings unavailable`)해 보유 종목만 스캔하는 폴백(`newBuysAllowed=false`)으로 3세션 동안 신규 매수가 차단됐다
