@@ -7,6 +7,15 @@
 
 ## 2026-12-11
 
+### 주간 점검 후속 수정 4건 (수집 단계 분리·Hermes 단독 보유 캔들·장부 지표·어드바이저 거부 유지)
+
+- **PIT 수집 단계 분리 및 실패 알림 구체화**: `run_pit_collection`(`pit_collector.py`)이 유니버스(DataGo)·이벤트(OpenDART)·수급(KIS)을 각각 독립 실행하고, 실패 단계가 있으면 나머지 단계를 마친 뒤 `PitCollectionStageError`로 올린다. 기존 10분 간격·최대 3회 재시도와 `TossTraderPitCollectionFailure` Alertmanager→Telegram 알림 경로는 유지하되, 알림 본문에 실패 단계와 완료 단계(행 수)를 적는다. 단계 오류와 함께 발생한 KIS 부분 실패도 `TossTraderKisFlowFailure`로 보고한다
+- **Hermes 단독 보유 종목 캔들 수집**: 공유 Rule 스냅샷에 없는 Hermes 보유 종목은 Hermes 사이클이 캔들을 수집하지 않아, 유니버스 폴백 기간(2026-12-09~12-11) 대한항공(`003490`) 1분봉이 11:50·15:40 일봉 사이클 시점에만 갱신됐다. `_collect_held_snapshot_candles`(`cli.py`)가 해당 종목을 사이클 시작 시 직접 수집하고, 실패는 종목 `error`로 남긴다
+- **장부 지표를 활성 포트폴리오로 한정**: `toss_trader_paper_*` 지표가 아카이브 장부까지 합산해 `available_cash`가 `-2,632,595`로 나오던 문제를 고쳤다. `rule`·`hermes`만 집계하고 `portfolio` 라벨을 붙였다(`fills_total`, `available_cash_krw`, `deployed_cash_krw`, `position_quantity`). Grafana `toss-trader` 대시보드 해당 패널 범례를 `{{portfolio}}`로 바꿨다
+- **어드바이저 거부 유지**: 2026-12-07 Hermes가 `296640` 진입을 `LIQUIDITY_TOO_THIN`으로 두 번 거부한 뒤 같은 `signal_id`를 세 번째 사이클에 승인했다. 비자문(non-advisory) BUY는 같은 `signal_id`에 기존 `Hermes 거부` 기록이 있으면 어드바이저를 다시 호출하지 않고 `Hermes 거부: 이전 거부 유지 — …`로 거부한다. 이 유지 거부는 사이클 특이사항 Telegram에 반복 통지하지 않는다. SELL·Hunter 자문 경로는 변동 없음
+- 검증: 단위 테스트 508건 통과, 수정 파일 `ruff check` 0건(커밋 `b1b5737`, `b0853e2`, `2895307`). 미배포 상태
+- 기록 시각: 2026-12-11 16:15 KST
+
 ### DataGo 주식시세 엔드포인트를 `GetStockSecuritiesInfoService_V2`로 전환
 
 - 원인: 공공데이터포털 `1160100/service/GetStockSecuritiesInfoService/getStockPriceInfo`가 2026-12-08부터 `HTTP 403`, 2026-12-09 18:30 KST 수집부터 `HTTP 400`(`NO_OPENAPI_SERVICE_ERROR`, 코드 12 "해당 오픈API 서비스가 없거나 폐기됨")을 반환했다. `run_pit_collection`은 유니버스 수집을 가장 먼저 수행하므로 OpenDART 이벤트와 KIS 수급 수집까지 함께 중단됐고(마지막 정상 수집 2026-12-08 03:06 KST), 이벤트 캘린더 미갱신으로 유니버스 갱신이 2026-12-09~12-11 매 사이클 실패(`candidate PIT data incomplete ...: missing:event-calendar`, `krx daily rankings unavailable`)해 보유 종목만 스캔하는 폴백(`newBuysAllowed=false`)으로 3세션 동안 신규 매수가 차단됐다
