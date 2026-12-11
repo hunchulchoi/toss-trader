@@ -8,7 +8,14 @@ from typing import Protocol
 
 from .models import PaperFill, Side, TradeSignal, V2PositionPlan
 from .paper import PaperLedgerStore
-from .risk import RiskContext, RiskDecision, RiskLimits, RiskManager
+from .risk import (
+    ADVISOR_VETO_PREFIX,
+    STICKY_VETO_MARKER,
+    RiskContext,
+    RiskDecision,
+    RiskLimits,
+    RiskManager,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +37,7 @@ class TradeAdvice:
 
 
 HERMES_HUNTER_SIGNAL_REASON = "hermes Hunter momentum reclaim"
+PRIOR_VETO_LOOKBACK = 200
 
 
 class TradeAdvisor(Protocol):
@@ -125,6 +133,14 @@ class PaperTradingService:
     def clear_v2_position_plan(self, symbol: str) -> None:
         self._ledger.delete_v2_position_plan(symbol)
 
+    def _prior_advisor_veto(self, signal: TradeSignal) -> str | None:
+        if signal.side is not Side.BUY:
+            return None
+        rows = self._ledger.recent_risk_decisions(
+            limit=PRIOR_VETO_LOOKBACK, symbol=signal.symbol, approved=False
+        )
+        return _prior_veto_rationale(rows, signal)
+
     def submit(
         self,
         signal: TradeSignal,
@@ -169,10 +185,21 @@ class PaperTradingService:
                 signal.side is Side.BUY
                 and signal.reason == HERMES_HUNTER_SIGNAL_REASON
             )
+            prior_veto = (
+                None if advisory_only else self._prior_advisor_veto(signal)
+            )
             try:
-                advice = self._advisor.advise(
-                    signal, context, review=market_review
-                )
+                if prior_veto is not None:
+                    # A veto is final for that signal id. Re-asking every cycle
+                    # until the model says yes would turn the veto into a delay.
+                    advice = TradeAdvice(
+                        approved=False,
+                        rationale=f"{STICKY_VETO_MARKER}{prior_veto}",
+                    )
+                else:
+                    advice = self._advisor.advise(
+                        signal, context, review=market_review
+                    )
                 if (
                     advice.approved
                     and signal.side is Side.BUY
@@ -220,6 +247,24 @@ class PaperTradingService:
             fill=fill,
             decision_id=decision_id,
         )
+
+
+def _prior_veto_rationale(
+    rows: list[dict[str, object]], signal: TradeSignal
+) -> str | None:
+    for row in rows:
+        if row.get("signalId") != signal.signal_id or row.get("side") != "BUY":
+            continue
+        violations = row.get("violations")
+        if not isinstance(violations, list):
+            continue
+        for violation in violations:
+            if isinstance(violation, str) and violation.startswith(
+                ADVISOR_VETO_PREFIX
+            ):
+                rationale = violation[len(ADVISOR_VETO_PREFIX) :]
+                return rationale.removeprefix(STICKY_VETO_MARKER)
+    return None
 
 
 def _scaled_buy_quantity(

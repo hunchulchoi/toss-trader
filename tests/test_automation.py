@@ -1256,6 +1256,40 @@ class PaperCycleNoticeTest(unittest.TestCase):
 
         self.assertIsNone(notice)
 
+    def test_reports_first_advisor_veto_but_not_its_carry_over(self) -> None:
+        def notice_for(violation: str):  # type: ignore[no-untyped-def]
+            return paper_cycle_notice(
+                {
+                    "exitCode": 0,
+                    "cycle": {
+                        "summary": {
+                            "symbols": 1,
+                            "signals": 1,
+                            "fills": 0,
+                            "failed": 0,
+                        },
+                        "items": [
+                            {
+                                "symbol": "296640",
+                                "decision": {
+                                    "approved": False,
+                                    "violations": [violation],
+                                },
+                            }
+                        ],
+                    },
+                }
+            )
+
+        first = notice_for("Hermes 거부: 유동성 부족")
+        carried = notice_for("Hermes 거부: 이전 거부 유지 — 유동성 부족")
+
+        self.assertIsNotNone(first)
+        self.assertEqual(
+            first.lines, ("296640 RiskManager 거부: Hermes 거부: 유동성 부족",)
+        )
+        self.assertIsNone(carried)
+
     def test_keeps_other_rejections_when_mixed_with_max_open_positions(self) -> None:
         notice = paper_cycle_notice(
             {

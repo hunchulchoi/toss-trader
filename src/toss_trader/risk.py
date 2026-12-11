@@ -22,6 +22,11 @@ class RiskLimits:
     block_new_buys_before_close: timedelta = timedelta(minutes=10)
 
 
+ADVISOR_VETO_PREFIX = "Hermes 거부: "
+# Marks a veto carried over from an earlier cycle without asking the advisor again.
+STICKY_VETO_MARKER = "이전 거부 유지 — "
+
+
 @dataclass(frozen=True, slots=True)
 class RiskContext:
     now: datetime
@@ -77,7 +82,7 @@ class RiskManager:
             violations.append("universe-refresh-failed")
         if context.advisor_status == "rejected":
             violations.append(
-                f"Hermes 거부: {context.advisor_rationale or '구체적 근거 없음'}"
+f"{ADVISOR_VETO_PREFIX}{context.advisor_rationale or '구체적 근거 없음'}"
             )
         elif context.advisor_status == "unavailable":
             violations.append("Hermes 분석 실패: 응답을 받지 못해 체결 차단")

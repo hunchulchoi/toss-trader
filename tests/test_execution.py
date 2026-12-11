@@ -305,6 +305,58 @@ class PaperTradingServiceTest(unittest.TestCase):
         )
         self.assertEqual(self.ledger.recent_risk_decisions()[0]["violations"], [])
 
+    def test_advisor_veto_is_final_for_the_same_signal(self) -> None:
+        verdicts = [False, True, True]
+        calls: list[str] = []
+
+        class Advisor:
+            def advise(self, signal, context, review=None):  # type: ignore[no-untyped-def]
+                calls.append(signal.signal_id)
+                approved = verdicts[len(calls) - 1]
+                return TradeAdvice(
+                    approved=approved,
+                    rationale="유동성 부족" if not approved else "승인",
+                )
+
+        service = PaperTradingService(
+            ledger=self.ledger,
+            risk_manager=RiskManager(RiskLimits()),
+            advisor=Advisor(),
+        )
+
+        def buy(signal_id: str):  # type: ignore[no-untyped-def]
+            return service.submit(
+                TradeSignal(
+                    signal_id=signal_id,
+                    symbol="005930",
+                    side=Side.BUY,
+                    reference_price=Decimal(70000),
+                    quantity=Decimal(1),
+                    reason="hermes-experimental v2.3 references=strict-pass",
+                ),
+                now=self.now,
+            )
+
+        first = buy("hermes:entry:2026-08-12")
+        second = buy("hermes:entry:2026-08-12")
+        third = buy("hermes:entry:2026-08-12")
+        next_signal = buy("hermes:entry:2026-08-13")
+
+        self.assertFalse(first.decision.approved)
+        self.assertEqual(first.decision.violations, ("Hermes 거부: 유동성 부족",))
+        for repeated in (second, third):
+            self.assertFalse(repeated.decision.approved)
+            self.assertIsNone(repeated.fill)
+            self.assertEqual(
+                repeated.decision.violations,
+                ("Hermes 거부: 이전 거부 유지 — 유동성 부족",),
+            )
+        self.assertEqual(
+            calls, ["hermes:entry:2026-08-12", "hermes:entry:2026-08-13"]
+        )
+        self.assertTrue(next_signal.decision.approved)
+        self.assertIsNotNone(next_signal.fill)
+
     def test_rule_path_calls_configured_risk_once_without_preflight(self) -> None:
         risk_calls: list[str] = []
 

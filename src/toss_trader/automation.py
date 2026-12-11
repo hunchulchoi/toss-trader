@@ -28,6 +28,8 @@ from .cycle_funnel import REVIEW_PURPOSE, format_intraday_review_lines
 from .models import Side, TradeSignal
 from .paper import PaperLedgerStore, open_paper_ledger
 from .risk import (
+    ADVISOR_VETO_PREFIX,
+    STICKY_VETO_MARKER,
     RiskContext,
     RiskLimits,
     RiskManager,
@@ -179,6 +181,10 @@ def paper_cycle_notice(job: dict[str, Any]) -> PaperCycleNotice | None:
                 str(violation)
                 for violation in violations
                 if violation not in {"duplicate-signal", "max-open-positions"}
+                # The first veto is reported; its per-cycle carry-over is not.
+                and not str(violation).startswith(
+                    f"{ADVISOR_VETO_PREFIX}{STICKY_VETO_MARKER}"
+                )
             ]
             if noteworthy:
                 lines.append(f"{symbol} RiskManager 거부: {', '.join(noteworthy)}")
