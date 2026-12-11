@@ -5,6 +5,16 @@
 쓴다. 배포 시각이 다르면 실제 배포 시각을 별도로 쓴다.
 매매 권고 아님.
 
+## 2026-12-11
+
+### DataGo 주식시세 엔드포인트를 `GetStockSecuritiesInfoService_V2`로 전환
+
+- 원인: 공공데이터포털 `1160100/service/GetStockSecuritiesInfoService/getStockPriceInfo`가 2026-12-08부터 `HTTP 403`, 2026-12-09 18:30 KST 수집부터 `HTTP 400`(`NO_OPENAPI_SERVICE_ERROR`, 코드 12 "해당 오픈API 서비스가 없거나 폐기됨")을 반환했다. `run_pit_collection`은 유니버스 수집을 가장 먼저 수행하므로 OpenDART 이벤트와 KIS 수급 수집까지 함께 중단됐고(마지막 정상 수집 2026-12-08 03:06 KST), 이벤트 캘린더 미갱신으로 유니버스 갱신이 2026-12-09~12-11 매 사이클 실패(`candidate PIT data incomplete ...: missing:event-calendar`, `krx daily rankings unavailable`)해 보유 종목만 스캔하는 폴백(`newBuysAllowed=false`)으로 3세션 동안 신규 매수가 차단됐다
+- 수정: `DATAGO_PRICE_URL`(`official_data.py`)을 `https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2`로 교체했다. 기존 서비스 키로 실호출해 응답 필드, 배타 상한 `endBasDt`, 10,000행 페이지네이션이 기존과 동일함을 확인했다. DB `source` 라벨(`data.go.kr:GetStockPriceInfo`)은 유지했다. 단위 테스트 502건 통과, `ruff check` 0건(커밋 `34f9525`)
+- 배포 시각: 2026-12-11 16:05 KST Infisical prod(`--no-deps`)로 `toss-trader-pit-collector-1`만 재빌드·재생성. `Running=true`, `RestartCount=0`, `TRADING_ENABLED=false`, 컨테이너 내 `official_data.py` SHA-256 일치. 기동 직후 수집 성공(유니버스 28,785행, 이벤트 2,779행, KIS 수급 1,660행 `AVAILABLE_FIRST_OBSERVED`, 실패 0). 타 컨테이너 변경 없음
+- 한계: KIS 수급 2026-12-08~12-10 세션(각 415종목)은 2026-12-11 16:05 KST에 처음 관측돼 `available_at`이 그 시각이다. 해당 세션의 당시 시점 PIT 표본으로는 쓸 수 없다. 유니버스 갱신 복구는 장 마감 후 배포라 다음 거래일(2026-12-14) 08:35 KST 사이클에서 확인이 필요하다
+- 기록 시각: 2026-12-11 16:08 KST
+
 ## 2026-12-08
 
 ### PostgreSQL `market_symbols` 락 누적·커넥션 누수 및 타임라인 타임아웃 수정
