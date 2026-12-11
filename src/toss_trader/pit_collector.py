@@ -16,6 +16,8 @@ from .official_data import OfficialDataCollector
 SEOUL = ZoneInfo("Asia/Seoul")
 KIS_FLOW_AVAILABLE_AT = time(15, 40)
 
+STAGE_ERRORS = (OSError, RuntimeError, TypeError, ValueError)
+
 logger = logging.getLogger(__name__)
 
 
@@ -28,6 +30,32 @@ class PitCollectionResult:
     flow_rows: int = 0
     flow_status: str = "UNKNOWN_NO_AUTHORIZED_SOURCE"
     flow_failures: tuple[str, ...] = ()
+
+
+class PitCollectionStageError(RuntimeError):
+    """One or more collection stages failed; the other stages still ran."""
+
+    def __init__(
+        self, stage_errors: dict[str, str], result: PitCollectionResult
+    ) -> None:
+        self.stage_errors = dict(stage_errors)
+        self.result = result
+        failed = "; ".join(
+            f"{stage}: {message}" for stage, message in self.stage_errors.items()
+        )
+        completed = [
+            stage
+            for stage in ("universe", "events", "flow")
+            if stage not in self.stage_errors
+        ]
+        super().__init__(
+            f"PIT stage failed [{failed}] (completed: "
+            f"{', '.join(completed) or 'none'})"
+        )
+
+
+def _stage_error_text(error: Exception) -> str:
+    return str(error) or type(error).__name__
 
 
 def future_kr_sessions(
@@ -70,41 +98,62 @@ def run_pit_collection(
         raise ValueError("lookback_days must be positive")
     local_day = now.astimezone(SEOUL).date()
     start = local_day - timedelta(days=lookback_days)
-    universe_rows = collector.collect_universe(start=start, end=local_day)
-    sessions = future_kr_sessions(calendar, start=local_day, count=4)
-    event_rows = collector.collect_events(
-        start=start,
-        end=local_day,
-        additional_sessions=sessions,
-        checkpoint_through=local_day - timedelta(days=1),
-    )
+    # Each stage runs even when an earlier one fails, so a single provider
+    # outage cannot starve the other first-observed PIT sources.
+    stage_errors: dict[str, str] = {}
+    universe_rows = 0
+    try:
+        universe_rows = collector.collect_universe(start=start, end=local_day)
+    except STAGE_ERRORS as error:
+        logger.exception("PIT universe stage failed")
+        stage_errors["universe"] = _stage_error_text(error)
+    sessions: tuple[date, ...] = ()
+    event_rows = 0
+    try:
+        sessions = future_kr_sessions(calendar, start=local_day, count=4)
+        event_rows = collector.collect_events(
+            start=start,
+            end=local_day,
+            additional_sessions=sessions,
+            checkpoint_through=local_day - timedelta(days=1),
+        )
+    except STAGE_ERRORS as error:
+        logger.exception("PIT events stage failed")
+        stage_errors["events"] = _stage_error_text(error)
     flow_rows = 0
     flow_status = "UNKNOWN_NO_AUTHORIZED_SOURCE"
     flow_failures: tuple[str, ...] = ()
     if flow_collector is not None:
-        if not flow_symbols:
-            raise ValueError("configured KIS flow collector needs symbols")
-        session = calendar.regular_session(
-            "KR",
-            now=datetime.combine(local_day, time(12), tzinfo=SEOUL),
-        )
-        if not session.is_business_day:
-            flow_status = "SKIPPED_MARKET_CLOSED"
-        elif now.astimezone(SEOUL).time() < KIS_FLOW_AVAILABLE_AT:
-            flow_status = "WAITING_FOR_KIS_1540"
-        else:
-            flow_rows = flow_collector.collect(
-                symbols=flow_symbols,
-                as_of=local_day,
-                completed_through=local_day,
-                retrieved_at=now.astimezone(UTC),
-                calendar=calendar,
+        try:
+            if not flow_symbols:
+                raise ValueError("configured KIS flow collector needs symbols")
+            session = calendar.regular_session(
+                "KR",
+                now=datetime.combine(local_day, time(12), tzinfo=SEOUL),
             )
-            flow_failures = tuple(getattr(flow_collector, "failures", ()))
-            flow_status = (
-                "PARTIAL_FAILURE" if flow_failures else "AVAILABLE_FIRST_OBSERVED"
-            )
-    return PitCollectionResult(
+            if not session.is_business_day:
+                flow_status = "SKIPPED_MARKET_CLOSED"
+            elif now.astimezone(SEOUL).time() < KIS_FLOW_AVAILABLE_AT:
+                flow_status = "WAITING_FOR_KIS_1540"
+            else:
+                flow_rows = flow_collector.collect(
+                    symbols=flow_symbols,
+                    as_of=local_day,
+                    completed_through=local_day,
+                    retrieved_at=now.astimezone(UTC),
+                    calendar=calendar,
+                )
+                flow_failures = tuple(getattr(flow_collector, "failures", ()))
+                flow_status = (
+                    "PARTIAL_FAILURE"
+                    if flow_failures
+                    else "AVAILABLE_FIRST_OBSERVED"
+                )
+        except STAGE_ERRORS as error:
+            logger.exception("PIT flow stage failed")
+            stage_errors["flow"] = _stage_error_text(error)
+            flow_status = "FAILED"
+    result = PitCollectionResult(
         started_at=now.astimezone(UTC).isoformat(),
         universe_rows=universe_rows,
         event_rows=event_rows,
@@ -113,6 +162,9 @@ def run_pit_collection(
         flow_status=flow_status,
         flow_failures=flow_failures,
     )
+    if stage_errors:
+        raise PitCollectionStageError(stage_errors, result)
+    return result
 
 
 def seconds_until_next_run(
@@ -164,8 +216,16 @@ def serve_pit_collector(
             if once:
                 return
             sleep_fn(seconds_until_next_run(now_fn()))
-        except (OSError, RuntimeError, TypeError, ValueError) as error:
+        except STAGE_ERRORS as error:
             consecutive_failures += 1
+            partial = error.result if isinstance(error, PitCollectionStageError) else None
+            if partial is not None:
+                print(json.dumps(asdict(partial), ensure_ascii=False), flush=True)
+                if partial.flow_failures and report_failure is not None:
+                    try:
+                        report_failure(partial)
+                    except RuntimeError:
+                        logger.exception("KIS flow failure alert could not be sent")
             retries_exhausted = consecutive_failures >= max_error_attempts
             logger.exception(
                 "PIT collector run failed (attempt %d/%d)",
@@ -178,6 +238,11 @@ def serve_pit_collector(
                         "ok": False,
                         "error": str(error),
                         "stage": "pit-collection",
+                        "stages": (
+                            error.stage_errors
+                            if isinstance(error, PitCollectionStageError)
+                            else {}
+                        ),
                         "attempt": consecutive_failures,
                         "max_attempts": max_error_attempts,
                         "retries_exhausted": retries_exhausted,

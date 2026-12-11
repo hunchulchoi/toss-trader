@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from toss_trader.cli import (
     _approved_hunter_candidates,
+    _collect_held_snapshot_candles,
     _collect_intraday_sample,
     _cycle_snapshot_to_dict,
     _extend_cycle_snapshot,
@@ -362,6 +364,53 @@ class IntradaySampleCollectionTest(unittest.TestCase):
             encoded["hunterEntry"],
             {"ruleVersion": "momentum-shadow-v2"},
         )
+
+
+    def test_collects_candles_for_hermes_only_holdings(self) -> None:
+        class Collector:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, str, int]] = []
+
+            def collect(self, *, symbol: str, interval: str, count: int):
+                self.calls.append((symbol, interval, count))
+                if symbol == "011200":
+                    raise RuntimeError("candle request failed")
+
+        base = PaperCycleSnapshot(
+            evaluated_at=datetime(2026, 8, 20, 0, 5, tzinfo=UTC),
+            symbols=("005930",),
+            interval="1m",
+            collections=(None,),
+            signals=(None,),
+            skips=(None,),
+            errors=(None,),
+            api_failed=False,
+            new_buys_allowed=False,
+        )
+        expanded = _extend_cycle_snapshot(base, ("003490", "011200"))
+        collector = Collector()
+
+        collected = _collect_held_snapshot_candles(
+            collector,  # type: ignore[arg-type]
+            expanded,
+            ("003490", "011200"),
+            long_window=60,
+        )
+
+        self.assertEqual(
+            collector.calls, [("003490", "1m", 61), ("011200", "1m", 61)]
+        )
+        self.assertEqual(collected.errors, (None, None, "candle request failed"))
+        self.assertTrue(collected.api_failed)
+        self.assertEqual(collected.symbols, expanded.symbols)
+
+        daily = _collect_held_snapshot_candles(
+            Collector(),  # type: ignore[arg-type]
+            replace(expanded, interval="1d"),
+            ("003490",),
+            long_window=60,
+        )
+        self.assertFalse(daily.api_failed)
 
 
 class MetricsCliTest(unittest.TestCase):

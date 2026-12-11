@@ -58,7 +58,11 @@ from .official_data import (
 from .paper import DuplicatePaperOrder, PaperLedgerStore, open_paper_ledger
 from .paper_mcp import PaperMcpService, PostgresPaperReadStore, serve_paper_mcp
 from .paper_timeline import PostgresPaperTimelineStore
-from .pit_collector import run_pit_collection, serve_pit_collector
+from .pit_collector import (
+    PitCollectionStageError,
+    run_pit_collection,
+    serve_pit_collector,
+)
 from .portfolio import PortfolioPerformance
 from .portfolio_backtest import PortfolioBacktestResult, run_ma_portfolio_backtest
 from .repository import MarketRepository, open_market_repository
@@ -592,13 +596,37 @@ def _serve_pit_collector(settings: Settings, args: argparse.Namespace) -> int:
                     "ok": False,
                     "severity": "critical",
                     "stage": "pit-collection",
-                    "analysis": f"PIT 수집 실행 실패: {error}",
+                    "analysis": _pit_failure_alert_text(error),
                 }
             ),
         )
     finally:
         repository.close()
     return 0
+
+
+def _pit_failure_alert_text(error: Exception) -> str:
+    if not isinstance(error, PitCollectionStageError):
+        return f"PIT 수집 실행 실패: {error}"
+    labels = {"universe": "DataGo 유니버스", "events": "OpenDART 이벤트", "flow": "KIS 수급"}
+    result = error.result
+    rows = {
+        "universe": result.universe_rows,
+        "events": result.event_rows,
+        "flow": result.flow_rows,
+    }
+    lines = ["PIT 수집 단계 실패"]
+    lines.extend(
+        f"- 실패 {labels.get(stage, stage)}: {message}"
+        for stage, message in error.stage_errors.items()
+    )
+    lines.extend(
+        f"- 완료 {label}: {rows[stage]}행"
+        + (f" ({result.flow_status})" if stage == "flow" else "")
+        for stage, label in labels.items()
+        if stage not in error.stage_errors
+    )
+    return "\n".join(lines)
 
 
 def _collect_kis_flow(settings: Settings, args: argparse.Namespace) -> int:
@@ -1372,17 +1400,31 @@ def _run_paper_cycle(settings: Settings, args: argparse.Namespace) -> int:
             market_repository=market_repository,
             initial_cash=settings.paper_initial_cash,
         )
+        hermes_only_held: tuple[str, ...] = ()
         if snapshot is not None and args.portfolio == "hermes":
+            held_symbols = tuple(performance.open_position_symbols())
+            hermes_only_held = tuple(
+                symbol for symbol in held_symbols if symbol not in snapshot.symbols
+            )
             snapshot = _extend_cycle_snapshot(
                 snapshot,
                 (
-                    *performance.open_position_symbols(),
+                    *held_symbols,
                     *hunter_candidates,
                 ),
             )
             symbols = snapshot.symbols
             explicit_symbols = snapshot.symbols
         collector = MarketCollector(client=client, repository=market_repository)
+        if snapshot is not None and hermes_only_held:
+            # The shared Rule snapshot only collects Rule's pool. Positions held
+            # by Hermes alone need their own candles or exits run on stale bars.
+            snapshot = _collect_held_snapshot_candles(
+                collector,
+                snapshot,
+                hermes_only_held,
+                long_window=long_window,
+            )
         v2_strategy = OfficialV2CycleStrategy(
             market_repository,
             context_factory=OfficialSetupContextFactory(
@@ -2039,6 +2081,28 @@ def _hermes_candidate_snapshot(
         ma_states=(None,) * len(symbols),
         hunter_entry=snapshot.hunter_entry,
     )
+
+
+def _collect_held_snapshot_candles(
+    collector: MarketCollector,
+    snapshot: PaperCycleSnapshot,
+    held_symbols: tuple[str, ...],
+    *,
+    long_window: int,
+) -> PaperCycleSnapshot:
+    errors = list(snapshot.errors)
+    api_failed = snapshot.api_failed
+    count = max(long_window + 1, 200) if snapshot.interval == "1d" else long_window + 1
+    for symbol in dict.fromkeys(held_symbols):
+        index = snapshot.symbols.index(symbol)
+        if errors[index] is not None:
+            continue
+        try:
+            collector.collect(symbol=symbol, interval=snapshot.interval, count=count)
+        except (OSError, RuntimeError, TossApiError, TypeError, ValueError) as error:
+            errors[index] = str(error)
+            api_failed = True
+    return replace(snapshot, errors=tuple(errors), api_failed=api_failed)
 
 
 def _extend_cycle_snapshot(

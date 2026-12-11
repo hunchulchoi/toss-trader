@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from toss_trader.pit_collector import (
     PitCollectionResult,
+    PitCollectionStageError,
     future_kr_sessions,
     run_pit_collection,
     seconds_until_next_run,
@@ -224,6 +225,98 @@ class PitCollectorTest(unittest.TestCase):
         serve_pit_collector(lambda _: result, once=True, report_failure=reports.append)
 
         self.assertEqual(reports, [result])
+
+    def test_universe_failure_still_collects_events_and_flow(self) -> None:
+        class BrokenUniverseCollector(FakeCollector):
+            def collect_universe(self, *, start: date, end: date) -> int:
+                raise RuntimeError("official API HTTP 400")
+
+        collector = BrokenUniverseCollector()
+        flow = FakeFlowCollector()
+        open_days = {
+            date(2026, 8, 18),
+            date(2026, 8, 19),
+            date(2026, 8, 20),
+            date(2026, 8, 21),
+        }
+
+        with self.assertRaises(PitCollectionStageError) as raised:
+            run_pit_collection(
+                collector,
+                FakeCalendar(open_days),
+                now=datetime(2026, 8, 18, 18, 30, tzinfo=SEOUL),
+                flow_collector=flow,
+                flow_symbols=["005930"],
+            )
+
+        error = raised.exception
+        self.assertEqual(error.stage_errors, {"universe": "official API HTTP 400"})
+        self.assertIsNotNone(collector.event_call)
+        self.assertIsNotNone(flow.call)
+        self.assertEqual(error.result.universe_rows, 0)
+        self.assertEqual(error.result.event_rows, 7)
+        self.assertEqual(error.result.flow_rows, 12)
+        self.assertEqual(error.result.flow_status, "AVAILABLE_FIRST_OBSERVED")
+        self.assertIn("universe: official API HTTP 400", str(error))
+        self.assertIn("completed: events, flow", str(error))
+
+    def test_event_and_flow_failures_are_reported_together(self) -> None:
+        class BrokenEventCollector(FakeCollector):
+            def collect_events(self, **kwargs) -> int:
+                raise OSError("OpenDART reset")
+
+        class BrokenFlowCollector(FakeFlowCollector):
+            def collect(self, **kwargs) -> int:
+                raise RuntimeError("KIS gateway timeout")
+
+        collector = BrokenEventCollector()
+
+        with self.assertRaises(PitCollectionStageError) as raised:
+            run_pit_collection(
+                collector,
+                FakeCalendar({date(2026, 8, 18 + offset) for offset in range(4)}),
+                now=datetime(2026, 8, 18, 18, 30, tzinfo=SEOUL),
+                flow_collector=BrokenFlowCollector(),
+                flow_symbols=["005930"],
+            )
+
+        error = raised.exception
+        self.assertEqual(
+            error.stage_errors,
+            {"events": "OpenDART reset", "flow": "KIS gateway timeout"},
+        )
+        self.assertEqual(error.result.universe_rows, 42)
+        self.assertEqual(error.result.flow_status, "FAILED")
+
+    def test_serve_reports_partial_flow_failures_from_stage_error(self) -> None:
+        partial = PitCollectionResult(
+            started_at="2026-08-18T09:30:00+00:00",
+            universe_rows=0,
+            event_rows=7,
+            future_sessions=(),
+            flow_rows=3,
+            flow_status="PARTIAL_FAILURE",
+            flow_failures=("KIS token request failed: EGW00133",),
+        )
+
+        def _stage_failure(_: datetime) -> PitCollectionResult:
+            raise PitCollectionStageError(
+                {"universe": "official API HTTP 400"}, partial
+            )
+
+        flow_reports: list[PitCollectionResult] = []
+        exception_reports: list[Exception] = []
+
+        with self.assertRaises(PitCollectionStageError):
+            serve_pit_collector(
+                _stage_failure,
+                once=True,
+                report_failure=flow_reports.append,
+                report_exception=exception_reports.append,
+            )
+
+        self.assertEqual(flow_reports, [partial])
+        self.assertEqual(len(exception_reports), 1)
 
     def test_serve_pit_collector_once_raises_on_exception(self) -> None:
         def _failing_run(_: datetime) -> PitCollectionResult:
