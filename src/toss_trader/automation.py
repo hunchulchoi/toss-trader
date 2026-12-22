@@ -1443,6 +1443,7 @@ class WorkflowTaskService:
                 system_prompt=system_prompt,
                 timeout_seconds=120,
                 max_tokens=max_tokens,
+                thinking_level="low",
             )
         llm_result = client.complete(prompt)
         finished_at = self._clock()

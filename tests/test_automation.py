@@ -452,6 +452,7 @@ class WorkflowTaskServiceTest(unittest.TestCase):
         self,
     ) -> None:
         audited: list[object] = []
+        gemini_init: list[dict] = []
         service = WorkflowTaskService(
             paper=None,  # type: ignore[arg-type]
             market_scan=None,  # type: ignore[arg-type]
@@ -498,6 +499,10 @@ class WorkflowTaskServiceTest(unittest.TestCase):
                 "toss_trader.llm.GeminiAnalyzer.complete",
                 return_value=fake_gemini,
             ),
+            patch(
+                "toss_trader.llm.GeminiAnalyzer.__init__",
+                side_effect=lambda **kwargs: gemini_init.append(kwargs),
+            ),
         ):
             anth = service.run(
                 "/workflow/daily-panel-llm",
@@ -529,6 +534,9 @@ class WorkflowTaskServiceTest(unittest.TestCase):
         self.assertEqual(gem["content"], "거시 판단 OK")
         self.assertEqual(gem["totalTokens"], 95)
         self.assertEqual(audited, [])
+        self.assertEqual(
+            [kwargs["thinking_level"] for kwargs in gemini_init], ["low"]
+        )
 
     def test_market_session_uses_toss_calendar_for_schedule_gate(self) -> None:
         checked_at: list[datetime] = []

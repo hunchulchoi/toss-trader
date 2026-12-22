@@ -498,6 +498,54 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
         self.assertNotIn("key=", gemini_req.full_url)
         self.assertIn("X-goog-api-key", dict(gemini_req.header_items()))
 
+    def test_gemini_thinking_level_is_opt_in_and_empty_text_names_the_cause(
+        self,
+    ) -> None:
+        bodies: list[dict] = []
+        payloads = [
+            {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]},
+            # 2026-12 daily panel: gemini-4-neon spent 8192 tokens thinking.
+            {
+                "candidates": [{"finishReason": "MAX_TOKENS", "content": {}}],
+                "usageMetadata": {"thoughtsTokenCount": 8192},
+            },
+            {
+                "candidates": [
+                    {
+                        "finishReason": "MAX_TOKENS",
+                        "content": {"parts": [{"text": "x", "thought": True}]},
+                    }
+                ]
+            },
+        ]
+
+        def fake_urlopen(request, timeout=None):
+            del timeout
+            bodies.append(json.loads(request.data))
+            return FakeHttpResponse(payloads[len(bodies) - 1])
+
+        key = "AIza" + "y" * 20
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            GeminiAnalyzer(api_key=key, system_prompt="t").complete("p")
+            capped = GeminiAnalyzer(
+                api_key=key, system_prompt="t", thinking_level="low"
+            )
+            capped.complete("p")
+            for _ in range(2):
+                with self.assertRaisesRegex(
+                    RuntimeError, r"no text \(finishReason=MAX_TOKENS\)"
+                ):
+                    capped.complete("p")
+
+        self.assertNotIn("thinkingConfig", bodies[0]["generationConfig"])
+        self.assertEqual(
+            bodies[1]["generationConfig"]["thinkingConfig"],
+            {"thinkingLevel": "low"},
+        )
+        with self.assertRaises(ValueError):
+            GeminiAnalyzer(api_key=key, system_prompt="t", thinking_level="none")
+
     def test_multi_provider_falls_back_from_primary_to_secondary(self) -> None:
         class Broken:
             def analyze(self, cycle: dict) -> HermesAnalysis:

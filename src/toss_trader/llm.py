@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -130,9 +131,16 @@ class GeminiAnalyzer:
         max_tokens: int = 1024,
         temperature: float = 0.2,
         json_mode: bool = False,
+        thinking_level: str | None = None,
     ) -> None:
         if not api_key or len(api_key.strip()) < 16:
             raise ValueError("GEMINI_API_KEY must be provided")
+        if thinking_level is not None and thinking_level not in {
+            "low",
+            "medium",
+            "high",
+        }:
+            raise ValueError("thinking_level must be low, medium, or high")
         self._api_key = api_key.strip()
         self._model = model
         self._system_prompt = system_prompt
@@ -143,6 +151,7 @@ class GeminiAnalyzer:
         self._max_tokens = max_tokens
         self._temperature = temperature
         self._json_mode = json_mode
+        self._thinking_level = thinking_level
 
     @property
     def provider(self) -> str:
@@ -164,6 +173,13 @@ class GeminiAnalyzer:
         }
         if self._json_mode:
             generation_config["responseMimeType"] = "application/json"
+        if self._thinking_level is not None:
+            # Thought tokens count against maxOutputTokens. Without a cap a
+            # long prompt can spend the whole budget thinking and return no
+            # text (finishReason MAX_TOKENS).
+            generation_config["thinkingConfig"] = {
+                "thinkingLevel": self._thinking_level
+            }
         body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": self._system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_content}]}],
@@ -421,7 +437,12 @@ def _parse_gemini_response(payload: object, *, model: str) -> LlmResult:
     first = candidates[0]
     content = first.get("content") if isinstance(first, Mapping) else None
     parts = content.get("parts") if isinstance(content, Mapping) else None
+    finish_reason = _gemini_finish_reason(first)
     if not isinstance(parts, list):
+        if finish_reason is not None:
+            raise RuntimeError(
+                f"Gemini API response contained no text (finishReason={finish_reason})"
+            )
         raise TypeError("Gemini API response is missing content parts")
     texts = [
         str(part.get("text", ""))
@@ -432,7 +453,8 @@ def _parse_gemini_response(payload: object, *, model: str) -> LlmResult:
     ]
     text = "\n".join(item for item in texts if item.strip()).strip()
     if not text:
-        raise RuntimeError("Gemini API response contained no text")
+        suffix = f" (finishReason={finish_reason})" if finish_reason else ""
+        raise RuntimeError(f"Gemini API response contained no text{suffix}")
     usage = payload.get("usageMetadata")
     usage = usage if isinstance(usage, Mapping) else {}
     prompt_tokens = _non_neg_int(usage.get("promptTokenCount"))
@@ -451,6 +473,13 @@ def _parse_gemini_response(payload: object, *, model: str) -> LlmResult:
         total_tokens=total_tokens,
         cache_read_tokens=cache_read,
     )
+
+
+def _gemini_finish_reason(candidate: object) -> str | None:
+    raw = candidate.get("finishReason") if isinstance(candidate, Mapping) else None
+    if not isinstance(raw, str) or not re.fullmatch(r"[A-Z_]{1,40}", raw):
+        return None
+    return raw
 
 
 def _non_neg_int(value: object) -> int:
