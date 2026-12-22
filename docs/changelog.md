@@ -5,6 +5,22 @@
 쓴다. 배포 시각이 다르면 실제 배포 시각을 별도로 쓴다.
 매매 권고 아님.
 
+## 2026-12-22
+
+### 2주 점검 후속 수정 5건 (진입 전 봉 손절·자투리 매수·패널 Gemini·Toss 토큰 경합·KRX 오류 원인)
+
+- **진입 전 봉으로 손절하던 버그**: `cycle.py` 청산 판정이 장 시작부터의 1분봉 전체를 훑어, 장중에 연 포지션이 진입 전 봉의 저가로 손절됐다. 2026-12-14 `082740`(10:05 매수 1주)은 09:00 봉으로 발동해 09:01 시가 26,800원에, 2026-12-16 `142210`(10:05 매수 59주)은 09:01 봉으로 발동해 09:02 시가 5,520원에 팔렸다. 매도 시점 시세는 각각 약 27,700원·5,610원이었다. stop·target·trailing 판정과 high-water mark 갱신을 `opened_at` 이후 완결 봉으로 한정했다. 두 체결은 장부에 그대로 둔다(커밋 `e1ea189`)
+- **자투리 매수 차단**: open heat(Rule 6%)나 현금이 거의 찬 상태에서 남은 자투리로 1주씩 샀다(2026-12-21 이후 신규 BUY 9건 중 8건, 최소 2,126원). Hermes는 10종목 한도를 채웠고 그중 4종목이 1주다. 실거래 정책은 모든 한도 적용 뒤 planned heat가 1회 위험 예산의 25% 미만이면 `min-trade-risk`로 건너뛴다. 고가주 1주가 위험 단위를 채우는 경우는 유지하고, shadow 정책은 변경 없다. `docs/paper-cycle-flow.md` 한도 표를 v3 값(Rule 1.5%/6%/3%, Hermes 3%/12%/6%)으로 고쳤다(ADR-018, 커밋 `6e5369d`)
+- **패널 Gemini 빈 응답**: `daily-panel-llm` 프록시의 `gemini-4-neon` 호출이 thought 토큰으로 `maxOutputTokens` 8,192를 다 써 `Gemini API response contained no text`로 2주간 27회 실패했다(패널 13건은 Anthropic 대체로 모두 완료). 프록시가 `thinkingLevel=low`를 보내고, 빈 응답 오류에 `finishReason`을 붙인다. 실제 패널 프롬프트 재현 9회(independent 5, review 4) 모두 정상 응답했다(커밋 `1198a4b`)
+- **Toss 토큰 경합**: 토큰을 새로 발급하면 같은 client의 이전 토큰이 폐기되어 동시에 도는 사이클 프로세스가 서로의 토큰을 무효화한다. 2026-12-15 11:50 Rule 1d가 `401 token-revoked` 3연속으로 부분 실패해 Hermes 1d와 중간 패널이 빠졌다. 인증 재시도를 2회에서 4회로 늘리고 대기(0.35·1.0·2.5초)에 jitter를 넣었다(커밋 `2fddff2`)
+- **KRX 순위 조회 실패 원인 표시**: 2026-12-18 08:35~09:20 여섯 사이클이 `krx daily rankings unavailable`만 남겨 원인을 알 수 없었다. 오류에 예외 클래스명을 붙인다(`... unavailable (TimeoutError)`). 외부 장애 자체는 코드로 막지 못하고, 실패 시 신규 BUY 차단(fail-closed)은 그대로다(커밋 `394c6d4`)
+- 검증: 단위 테스트 514건 통과, 수정 파일 `ruff check` 0건
+- 기록 시각: 2026-12-22 18:36 KST
+- 배포 시각: 2026-12-22 18:37 KST Infisical prod(`--no-deps`)로 `toss-trader-automation-1`만 재빌드·재생성. `Running=true`, `health=healthy`, `RestartCount=0`, `TRADING_ENABLED=false`, `/healthz` 200, 컨테이너 내 `cycle`·`setup_screening`·`llm`·`automation`·`client`·`krx_openapi` 체크섬이 저장소와 일치. 새 컨테이너의 `GeminiAnalyzer`로 같은 패널 프롬프트를 재현해 `thinking_level=low`는 정상 응답, 미설정은 `finishReason=MALFORMED_FUNCTION_CALL`로 실패함을 확인했다
+- 미확인: 장 마감 후 배포라 손절·자투리 차단·토큰 재시도는 다음 거래일(2026-12-23) 사이클, 패널은 11:50 실행에서 실동작 확인이 필요하다. `pit-collector`는 재배포하지 않아 Toss 재시도 변경이 반영되지 않았다
+- 남은 항목: 패널의 gpt·grok 역할은 2주간 52건 모두 Anthropic 대체였다(Cursor CLI 호출이 한 번도 성공하지 않음, `hermes` 컨테이너 쪽). Telegram bot token은 Infisical 값과 가동 중 Alertmanager 값이 여전히 같아 재발급 전이다. `compose.yaml`의 `hermes-analysis` 이미지 태그 변경(`20261221`)은 이 작업과 무관한 미커밋 변경이라 건드리지 않았다
+- 기록 시각: 2026-12-22 18:39 KST
+
 ## 2026-12-11
 
 ### 주간 점검 후속 수정 4건 (수집 단계 분리·Hermes 단독 보유 캔들·장부 지표·어드바이저 거부 유지)
