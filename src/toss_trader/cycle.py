@@ -1127,8 +1127,13 @@ class PaperCycleRunner:
                     None,
                 )
 
-            if bars:
-                ratcheted = ratchet_position_plan(stored, bars=bars)
+            # A plan opened intraday must only react to bars that completed
+            # after the entry. Earlier bars of the same session are not part of
+            # the holding period: their lows/highs would trigger a stop, target
+            # or trailing ratchet at prices the position never traded through.
+            held_bars = tuple(bar for bar in bars if bar.timestamp > stored.opened_at)
+            if held_bars:
+                ratcheted = ratchet_position_plan(stored, bars=held_bars)
                 if ratcheted != stored:
                     if hasattr(self._trading, "update_v2_position_plan_tracking"):
                         assert ratcheted.high_water_mark is not None
@@ -1207,7 +1212,7 @@ class PaperCycleRunner:
             )
             triggered_bar: Candle | None = None
             trigger_reason: str | None = None
-            for bar in bars:
+            for bar in held_bars:
                 if stop_touched(bar_low=bar.low_price, stop_price=effective_stop):
                     triggered_bar = bar
                     trigger_reason = stop_reason
@@ -1221,7 +1226,11 @@ class PaperCycleRunner:
             if triggered_bar is None or trigger_reason is None:
                 return None, None, None
             exit_bar = next(
-                (bar for bar in bars if bar.timestamp > triggered_bar.timestamp),
+                (
+                    bar
+                    for bar in held_bars
+                    if bar.timestamp > triggered_bar.timestamp
+                ),
                 None,
             )
             if exit_bar is None:

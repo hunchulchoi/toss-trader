@@ -1305,12 +1305,12 @@ class PaperCycleRunnerTest(unittest.TestCase):
                 low_price="9.5",
             ),
             _minute_bar(
-                market_open + timedelta(minutes=2),
+                market_open + timedelta(minutes=6),
                 open_price="9.4",
                 low_price="8.9",
             ),
             _minute_bar(
-                market_open + timedelta(minutes=3),
+                market_open + timedelta(minutes=7),
                 open_price="8.8",
                 low_price="8.7",
             ),
@@ -1329,6 +1329,84 @@ class PaperCycleRunnerTest(unittest.TestCase):
             Decimal("8.8") * Decimal("0.9995"),
         )
         self.assertIsNone(self.paper_ledger.v2_position_plan("005930"))
+
+    def test_v2_stop_ignores_session_bars_before_the_entry(self) -> None:
+        # 2026-12-14 082740 / 2026-12-16 142210: a 10:05 entry was stopped out
+        # by the 09:00-09:01 bars and sold at the 09:01-09:02 open.
+        market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
+        entry_at = market_open + timedelta(minutes=5)
+        pre_entry = [
+            _minute_bar(
+                market_open + timedelta(minutes=1),
+                open_price="10",
+                low_price="9.5",
+            ),
+            _minute_bar(
+                market_open + timedelta(minutes=2),
+                open_price="9.4",
+                low_price="8.9",
+            ),
+            _minute_bar(
+                market_open + timedelta(minutes=3),
+                open_price="8.8",
+                low_price="8.7",
+            ),
+            _minute_bar(entry_at, open_price="10", low_price="9.5"),
+        ]
+        strategy = FakeV2CycleStrategy(_v2_candidate(), list(pre_entry))
+        client = WatchlistCandleClient(
+            {"005930": [Decimal(10), Decimal(12), Decimal(13), Decimal(10)]}
+        )
+        runner = self._runner(client, v2_strategy=strategy)
+        first = runner.run(
+            symbols=("005930",), interval="1m", short_window=2, long_window=3,
+            quantity=Decimal(1), now=entry_at,
+        )
+        self.assertEqual(first.fill_count, 1)
+        strategy.bars = [
+            *pre_entry,
+            _minute_bar(
+                market_open + timedelta(minutes=6),
+                open_price="10",
+                low_price="9.6",
+            ),
+        ]
+
+        held = runner.run(
+            symbols=("005930",), interval="1m", short_window=2, long_window=3,
+            quantity=Decimal(1), now=market_open + timedelta(minutes=10),
+        )
+
+        self.assertEqual(held.fill_count, 0)
+        plan = self.paper_ledger.v2_position_plan("005930")
+        assert plan is not None
+        self.assertIsNone(plan.exit_pending_reason)
+
+        strategy.bars = [
+            *strategy.bars,
+            _minute_bar(
+                market_open + timedelta(minutes=11),
+                open_price="9.2",
+                low_price="8.9",
+            ),
+            _minute_bar(
+                market_open + timedelta(minutes=12),
+                open_price="9.1",
+                low_price="9.0",
+            ),
+        ]
+        stopped = runner.run(
+            symbols=("005930",), interval="1m", short_window=2, long_window=3,
+            quantity=Decimal(1), now=market_open + timedelta(minutes=15),
+        )
+
+        self.assertEqual(stopped.fill_count, 1)
+        assert stopped.items[0].fill is not None
+        self.assertEqual(stopped.items[0].fill.side, Side.SELL)
+        self.assertEqual(
+            stopped.items[0].fill.price,
+            Decimal("9.1") * Decimal("0.9995"),
+        )
 
     def test_v2_held_plan_without_exit_is_v2_idle(self) -> None:
         market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
