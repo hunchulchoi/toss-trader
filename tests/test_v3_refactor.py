@@ -15,6 +15,7 @@ from toss_trader.advisor import (
 )
 from toss_trader.automation import HermesAnalysis
 from toss_trader.client import HttpRequest, HttpResponse, TossClient
+from toss_trader.errors import TossApiError
 from toss_trader.execution import PaperTradingService, TradeAdvice
 from toss_trader.llm import (
     AnthropicAnalyzer,
@@ -870,12 +871,63 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
             client_secret="csec",
             transport=FlakyAuthTransport(),
             sleeper=sleeps.append,
+            jitter=lambda: 0.0,
         )
         prices = client.prices(["005930"])
         self.assertEqual(len(prices), 1)
         self.assertEqual(calls["token"], 3)
         self.assertEqual(calls["api"], 3)
         self.assertEqual(sleeps, [0.35])
+
+    def test_toss_client_outlasts_a_token_revocation_race(self) -> None:
+        # 2026-12-15 11:50: the 1m and 1d cycles kept revoking each other's
+        # token and the third 401 failed the Rule 1d run.
+        calls = {"token": 0, "api": 0}
+        revoked_responses = {"count": 4}
+
+        class RacingTransport:
+            def send(self, request: HttpRequest, timeout: float) -> HttpResponse:
+                del timeout
+                if request.url.endswith("/oauth2/token"):
+                    calls["token"] += 1
+                    return HttpResponse(
+                        status=200,
+                        headers={},
+                        body=json.dumps(
+                            {"access_token": f"tok-{calls['token']}", "expires_in": 300}
+                        ).encode(),
+                    )
+                calls["api"] += 1
+                if calls["api"] <= revoked_responses["count"]:
+                    return HttpResponse(
+                        status=401,
+                        headers={},
+                        body=b'{"code":"token-revoked","message":"revoked"}',
+                    )
+                return HttpResponse(
+                    status=200,
+                    headers={},
+                    body=b'{"result":[{"symbol":"005930","price":50000}]}',
+                )
+
+        sleeps: list[float] = []
+        client = TossClient(
+            client_id="cid",
+            client_secret="csec",
+            transport=RacingTransport(),
+            sleeper=sleeps.append,
+            jitter=lambda: 1.0,
+        )
+        self.assertEqual(len(client.prices(["005930"])), 1)
+        self.assertEqual(calls["api"], 5)
+        self.assertEqual(sleeps, [0.35 * 1.5, 1.0 * 1.5, 2.5 * 1.5])
+
+        calls.update(token=0, api=0)
+        revoked_responses["count"] = 5
+        with self.assertRaises(TossApiError) as raised:
+            client.prices(["005930"])
+        self.assertEqual(raised.exception.status, 401)
+        self.assertEqual(calls["api"], 5)
 
 
 if __name__ == "__main__":

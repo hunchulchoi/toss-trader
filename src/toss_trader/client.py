@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import threading
 import time
@@ -80,6 +81,13 @@ class UrllibTransport:
                 raise
 
 
+# Each OAuth2 token issue revokes the previous token of the same client, so
+# concurrent cycle processes (e.g. the 11:50 1m and 1d runs) invalidate each
+# other. Re-issue and retry with a growing, jittered wait to break the tie.
+AUTH_RETRY_BASE_DELAYS = (0.0, 0.35, 1.0, 2.5)
+AUTH_RETRY_JITTER_RATE = 0.5
+
+
 class TossClient:
     def __init__(
         self,
@@ -94,6 +102,7 @@ class TossClient:
         sleeper: Callable[[float], None] = time.sleep,
         max_get_retries: int = 2,
         candle_min_interval_seconds: float = 0.25,
+        jitter: Callable[[], float] = random.random,
     ) -> None:
         if not client_id or not client_secret:
             raise ValueError("client credentials must not be empty")
@@ -107,6 +116,7 @@ class TossClient:
         self._timeout = timeout
         self._clock = clock
         self._sleeper = sleeper
+        self._jitter = jitter
         self._max_get_retries = max_get_retries
         self._candle_min_interval_seconds = candle_min_interval_seconds
         self._candle_interval_seconds = candle_min_interval_seconds
@@ -230,7 +240,7 @@ class TossClient:
             url = f"{url}?{urlencode(query)}"
 
         retries = self._max_get_retries if method == "GET" else 0
-        auth_retries_remaining = 2
+        auth_attempt = 0
         attempt = 0
         while True:
             headers = {
@@ -247,12 +257,15 @@ class TossClient:
 
             if 200 <= response.status < 300:
                 return self._decode_json(response)
-            if response.status == 401 and auth_retries_remaining > 0:
+            if response.status == 401 and auth_attempt < len(AUTH_RETRY_BASE_DELAYS):
                 self._access_token = None
                 self._token_expires_at = 0.0
-                if auth_retries_remaining == 1:
-                    self._sleeper(0.35)
-                auth_retries_remaining -= 1
+                base_delay = AUTH_RETRY_BASE_DELAYS[auth_attempt]
+                if base_delay > 0:
+                    self._sleeper(
+                        base_delay * (1.0 + AUTH_RETRY_JITTER_RATE * self._jitter())
+                    )
+                auth_attempt += 1
                 continue
             if response.status == 429 and attempt < retries:
                 self._sleeper(self._retry_after(response, attempt))
