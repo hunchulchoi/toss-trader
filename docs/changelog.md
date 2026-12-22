@@ -33,6 +33,16 @@
 - 미확인: 매도 체결과 trailing 판정은 2026-12-23 장중에 실동작 확인이 필요하다. 정리 후에도 Rule은 open heat 여유가 최소 거래 위험보다 작고 Hermes는 현금이 약 5만원이라 신규 BUY는 거의 나오지 않는다(슬롯만 확보)
 - 기록 시각: 2026-12-22 18:54 KST
 
+### 일일 패널에서 Cursor CLI 제거
+
+- `automation/hermes-panel-runner.py`가 더 이상 `cursor-agent`를 실행하지 않는다. quant(`gpt` 키)는 Anthropic `claude-sonnet-5-5`, skeptic(`grok` 키)은 Gemini `gemini-4-neon`, Risk(`gemini` 키)는 Gemini `gemini-3.8-flash`를 직접 호출하고 실패 시 상대 provider로 넘어간다. stage 이름(`independent:gpt` 등)은 저장 이력 때문에 유지한다. 제거 전 2주간 quant·skeptic 의견 52건은 이미 모두 API 대체 결과였다(ADR-019, 커밋 `ef3e2ff`)
+- 분석가 프롬프트에서 호출할 수 없는 도구 지시(`toss_paper_panel_evidence`, 공식 웹 검색)를 빼고 "도구 없음, 생략 사실은 judge에게 넘김"으로 바꿨다. 제한 검색 규칙은 judge 프롬프트에만 남는다. runner의 Gemini 직접 호출에도 `thinkingLevel=low`를 넣었다. 토큰 사용량 표시의 `Cursor CLI` 태그를 지웠다
+- 검증: 단위 테스트 516건 통과, 수정 파일 `ruff check` 0건. `hermes` 컨테이너에서 새 runner로 세 분석가를 짧은 프롬프트로 한 번씩 호출해 `anthropic/claude-sonnet-5-5`, `gemini/gemini-4-neon`, `gemini/gemini-3.8-flash` 응답을 확인했다
+- 기록 시각: 2026-12-22 19:04 KST
+- 배포 시각: 2026-12-22 19:04 KST `hermes` 컨테이너의 `/opt/data/scripts/toss-trader-daily-panel.py`를 새 runner로 교체(소유자 `1000:1000`, `755`, 저장소 파일과 체크섬 일치, 기존 파일은 같은 폴더에 `.bak-20261222`로 보관). 빈 대기열에서 runner 실행이 exit 0으로 끝남을 확인했다. Infisical prod(`--no-deps`)로 `toss-trader-automation-1`만 재빌드·재생성: `health=healthy`, `RestartCount=0`, `TRADING_ENABLED=false`, `automation.py` 체크섬 일치
+- 미확인: 실제 패널 프롬프트로 세 분석가가 도는 것은 2026-12-23 11:50 패널에서 확인이 필요하다. `hermes` 이미지의 `cursor-agent` 바이너리와 `/root/.cursor` 마운트는 이 저장소 밖이라 그대로 있다. Hermes cron 작업은 바꾸지 않았다
+- 기록 시각: 2026-12-22 19:05 KST
+
 ## 2026-12-11
 
 ### 주간 점검 후속 수정 4건 (수집 단계 분리·Hermes 단독 보유 캔들·장부 지표·어드바이저 거부 유지)
