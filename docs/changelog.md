@@ -43,6 +43,14 @@
 - 미확인: 실제 패널 프롬프트로 세 분석가가 도는 것은 2026-12-23 11:50 패널에서 확인이 필요하다. `hermes` 이미지의 `cursor-agent` 바이너리와 `/root/.cursor` 마운트는 이 저장소 밖이라 그대로 있다. Hermes cron 작업은 바꾸지 않았다
 - 기록 시각: 2026-12-22 19:05 KST
 
+### `main` 푸시와 나머지 서비스 정합 배포
+
+- 2026-12-22 19:20 KST `main`을 `origin/main`에 푸시했다(`9daf1ab..fa61ea2`, 29커밋, force 없음)
+- 배포 시각: 2026-12-22 19:21 KST Infisical prod(`--no-deps`)로 `pit-collector`·`metrics`·`timeline`·`paper-mcp`를 재빌드·재생성해 `automation`과 같은 `main` 코드로 맞췄다(`paper-mcp`는 8주, `timeline`은 2주 전 이미지였다). 네 컨테이너 `Running=true`, `RestartCount=0`, `TRADING_ENABLED=false`, health가 있는 세 서비스 `healthy`, `client`·`paper`·`models`·`cycle` 체크섬 일치
+- 확인: `pit-collector` 시작 수집 성공(universe 28,781행, event 727행, flow 실패 0건), `timeline` `/api/timeline` 200, `metrics` 지표 노출과 Prometheus target `up`, `paper-mcp` `/healthz` `tools: 4`
+- 제외: `hermes-analysis`·`prometheus`·`alertmanager`는 코드 변경이 없어 재생성하지 않았다. `compose.yaml`의 `hermes-analysis` 이미지 태그 미커밋 변경은 푸시에 포함하지 않았다
+- 기록 시각: 2026-12-22 19:23 KST
+
 ## 2026-12-11
 
 ### 주간 점검 후속 수정 4건 (수집 단계 분리·Hermes 단독 보유 캔들·장부 지표·어드바이저 거부 유지)
