@@ -146,8 +146,8 @@ valuation tier는 기록하지만 현재 실제 수량 배수는 항상 `1.0`이
 | 주문 금액 | 700,000원 | 700,000원 |
 | 가용 현금 | 비용 포함 초과 금지 | 비용 포함 초과 금지 |
 
-신뢰 가능한 sector master가 아직 없어서 모든 종목을 `UNKNOWN` 단일 cluster로
-취급한다. Hermes의 6% cluster heat는 이 단일 UNKNOWN bucket 전체 한도다.
+cluster는 OpenDART 표준산업분류(KSIC) 기반 업종이다(예: `서비스업`,
+`전기전자`). 업종을 알 수 없는 종목만 `UNKNOWN` cluster로 묶는다.
 같은 cycle의 앞선 후보가 fill되기 전이라도 heat와 cash를 임시
 예약해 뒤 후보의 중복 사용을 막는다. 계산 결과가 1주 미만이면 BUY하지 않는다.
 모든 한도를 적용한 뒤 계획 위험(planned heat)이 1회 위험 예산의 25% 미만이면
