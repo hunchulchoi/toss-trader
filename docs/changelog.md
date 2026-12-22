@@ -24,6 +24,15 @@
 - 미해결(이번에 발견, 미수정): trailing stop이 같은 세션의 뒤쪽 고가로 올라간 뒤에도 그 세션의 앞쪽 봉 저가를 새 stop으로 다시 판정한다. 한 세션 안에서 저가 뒤에 trailing 폭(최소 6% 또는 2×ATR) 이상 반등해야 발동하므로 드물지만, 발동하면 앞쪽 봉 시가로 체결되는 같은 유형의 결함이다. 봉 단위로 "이미 판정한 시각"을 저장해야 해서 스키마 변경이 필요하다
 - 기록 시각: 2026-12-22 18:43 KST
 
+### trailing stop 봉 단위 1회 판정(`exit_evaluated_through`)과 1주 자투리 포지션 정리 예약
+
+- **trailing stop 결함 수정**: 위 "미해결" 항목을 고쳤다. `paper_v2_position_plans.exit_evaluated_through`(nullable `TIMESTAMPTZ`)에 마지막으로 판정한 1분봉 시각을 저장하고, 사이클은 그 뒤의 봉만 시간순으로 본다. 각 봉은 그 봉 이전까지의 stop으로 stop·target을 판정한 다음에 고가로 trailing을 올린다. 뒤쪽 고가로 올라간 stop이 같은 세션 앞쪽 저가에 적용되지 않는다(ADR-018 보강, 커밋 `d9a3e5c`). 단위 테스트 515건 통과
+- 배포 시각: 2026-12-22 18:53 KST Infisical prod(`--no-deps`)로 `toss-trader-automation-1`만 재빌드·재생성. `health=healthy`, `RestartCount=0`, `TRADING_ENABLED=false`, `cycle`·`paper`·`models`·`execution` 체크섬 일치
+- 스키마 변경 시각: 2026-12-22 18:54 KST 새 컨테이너에서 장부 schema init을 `lock_timeout=5s`로 한 번 실행해 컬럼을 추가했다(사전 확인: 테이블 lock 0건, idle-in-transaction 0건). 두 장부 plan 19건을 `PostgresPaperLedger`로 다시 읽었고, tracking `UPDATE`를 값이 바뀌지 않게 실행해 PostgreSQL에서 동작을 확인했다(Rule `097800`의 watermark만 `opened_at`으로 설정됨, 판정 범위는 동일). `timeline`·`paper-mcp`·`metrics`는 재배포 없이 정상 응답
+- **1주 자투리 포지션 정리 예약**: 사용자 승인에 따라 1주이면서 최소 거래 위험 미만인 7개 포지션에 `mark_v2_exit_pending(reason="dust-cleanup")`를 2026-12-22 18:54 KST에 걸었다. Rule `025560`·`317400`·`097800`, Hermes `121440`·`002990`·`011200`·`317400`. 다음 거래일 첫 사이클이 첫 세션 봉 시가로 `setup-v2.3 dust-cleanup` SELL을 만들고 RiskManager를 거친다. fill·plan을 직접 쓰거나 지우지 않았다. Rule `181710`(1주, 위험 단위 충족)·`068270`, Rule `121440`(3주)·Hermes `052460`(4주)은 그대로 둔다
+- 미확인: 매도 체결과 trailing 판정은 2026-12-23 장중에 실동작 확인이 필요하다. 정리 후에도 Rule은 open heat 여유가 최소 거래 위험보다 작고 Hermes는 현금이 약 5만원이라 신규 BUY는 거의 나오지 않는다(슬롯만 확보)
+- 기록 시각: 2026-12-22 18:54 KST
+
 ## 2026-12-11
 
 ### 주간 점검 후속 수정 4건 (수집 단계 분리·Hermes 단독 보유 캔들·장부 지표·어드바이저 거부 유지)
