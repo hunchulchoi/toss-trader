@@ -2,7 +2,7 @@ import json
 import unittest
 from datetime import UTC, datetime
 from io import BytesIO
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from toss_trader.krx_openapi import (
@@ -154,6 +154,33 @@ class KrxOpenApiTest(unittest.TestCase):
                 count=1,
                 ranked_at=datetime.now(UTC),
                 urlopen=fake_urlopen,
+            )
+
+    def test_transport_failure_names_its_cause_without_request_data(self) -> None:
+        # 2026-12-18 08:35-09:20 logged only "unavailable" for six cycles.
+        causes = {
+            "TimeoutError": URLError(TimeoutError("timed out")),
+            "ConnectionResetError": ConnectionResetError(104, "reset"),
+            "URLError": URLError("secret-key in a string reason"),
+        }
+        for expected, raised in causes.items():
+            def fake_urlopen(
+                request: Request, timeout: float = 0, raised=raised
+            ) -> BytesIO:
+                del request, timeout
+                raise raised
+
+            with self.assertRaises(RuntimeError) as caught:
+                fetch_krx_acc_trdval_rankings(
+                    api_key="secret-key",
+                    bas_dd="20260819",
+                    count=1,
+                    ranked_at=datetime.now(UTC),
+                    urlopen=fake_urlopen,
+                )
+            self.assertEqual(
+                str(caught.exception),
+                f"krx daily rankings unavailable ({expected})",
             )
 
 

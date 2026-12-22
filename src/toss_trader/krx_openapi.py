@@ -92,6 +92,13 @@ def fetch_krx_acc_trdval_rankings(
     )
 
 
+def _transport_cause(error: OSError) -> str:
+    """Name the failure class only; URLs and reasons may carry request data."""
+    reason = getattr(error, "reason", None)
+    cause = reason if isinstance(reason, BaseException) else error
+    return type(cause).__name__
+
+
 def _fetch_block(
     endpoint: str,
     *,
@@ -112,7 +119,9 @@ def _fetch_block(
             raise RuntimeError("krx daily rankings unauthorized") from error
         raise RuntimeError(f"krx daily rankings http {error.code}") from error
     except OSError as error:
-        raise RuntimeError("krx daily rankings unavailable") from error
+        raise RuntimeError(
+            f"krx daily rankings unavailable ({_transport_cause(error)})"
+        ) from error
     if not isinstance(payload, Mapping):
         raise TypeError("krx daily rankings must be an object")
     rows = payload.get("OutBlock_1")
