@@ -41,8 +41,8 @@ flowchart TB
 - `hermes-analysis`의 `8642`와 `paper-mcp`의 `8090`은 host port를 publish하지 않는다.
 - 분석 sidecar는 Docker socket이 없고 toolset·plugin·MCP·context tool이 모두 0개다.
 - 공용 Hermes Telegram과 그 컨테이너의 daily panel runner만 `paper-mcp`를
-  사용한다. Cursor 패널 subprocess는 빈 임시 workspace에 `/panel-mcp` 한 개만
-  받고, Telegram은 기존 `/mcp` 세 도구만 받는다. 상세는
+  사용한다. 패널 분석가는 도구 없는 직접 API 호출이고 `/panel-mcp`는 Hermes
+  judge의 CLI fallback만 쓴다. Telegram은 기존 `/mcp` 세 도구만 받는다. 상세는
   [`paper-mcp.md`](paper-mcp.md).
 - 실제 주문 코드는 없고 모든 서비스에서 `TRADING_ENABLED=false`를 유지한다.
 - 관측용 Grafana·Prometheus·metrics·Alertmanager는 운영망에서 조회할 수 있다.

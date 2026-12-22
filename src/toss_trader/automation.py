@@ -3068,8 +3068,6 @@ def _estimate_usd_cost(
     provider_model: str, *, prompt_tokens: int, completion_tokens: int
 ) -> Decimal | None:
     lower = provider_model.lower()
-    if lower.startswith("cursor-agent/"):
-        return None
     for prefix, (in_rate, out_rate) in _ESTIMATED_USD_PER_M_TOKENS:
         if prefix in lower:
             return (
@@ -3120,8 +3118,6 @@ def _format_daily_briefing_footer(
                         est_total_usd += cost
                         has_est_usd = True
                         tag = f"~${cost:.4f}"
-                    elif str(key).startswith("cursor-agent/"):
-                        tag = "Cursor CLI"
                     else:
                         tag = "API"
                     lines.append(f"- 패널 {key}: {t:,} tok ({calls}회, {tag})")

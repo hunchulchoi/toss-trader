@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import urllib.error
@@ -16,14 +15,7 @@ from typing import Any
 AUTOMATION_URL = os.environ.get(
     "TOSS_AUTOMATION_URL", "http://toss-trader-automation:8088"
 ).rstrip("/")
-CURSOR_AGENT = os.environ.get(
-    "CURSOR_AGENT_BIN",
-    shutil.which("cursor-agent") or "/usr/local/bin/cursor-agent",
-)
 HERMES = os.environ.get("HERMES_BIN", "/opt/hermes/.venv/bin/hermes")
-PAPER_MCP_URL = os.environ.get(
-    "TOSS_PAPER_MCP_URL", "http://toss-trader-paper-mcp:8090/panel-mcp"
-)
 
 ANTHROPIC_API_URL = os.environ.get(
     "ANTHROPIC_API_URL", "https://api.anthropic.com/v1/messages"
@@ -35,16 +27,16 @@ ANTHROPIC_PANEL_MODEL = os.environ.get("ANTHROPIC_PANEL_MODEL", "claude-sonnet-5
 ANTHROPIC_JUDGE_MODEL = os.environ.get("ANTHROPIC_JUDGE_MODEL", "claude-opus-5-5")
 GEMINI_PANEL_PRO_MODEL = os.environ.get("GEMINI_PANEL_PRO_MODEL", "gemini-4-neon")
 GEMINI_PANEL_FLASH_MODEL = os.environ.get("GEMINI_PANEL_FLASH_MODEL", "gemini-3.8-flash")
-CURSOR_QUANT_MODEL = os.environ.get("CURSOR_QUANT_MODEL", "gpt-5.6-sol-high-fast")
-CURSOR_SKEPTIC_MODEL = os.environ.get("CURSOR_SKEPTIC_MODEL", "grok-4.7-high-fast")
+
+# The role keys ("gpt", "grok", "gemini") are stored as panel stage names
+# (`independent:gpt`, ...) and are kept for history. Every analyst is a direct
+# API call without tools; only the final judge may fall back to the Hermes CLI.
 
 ROLES = {
     "gpt": {
         "role": "quant analyst",
-        "provider": "cursor-cli",
-        "model": CURSOR_QUANT_MODEL,
-        "fallback_provider": "anthropic",
-        "fallback_model": ANTHROPIC_PANEL_MODEL,
+        "provider": "anthropic",
+        "model": ANTHROPIC_PANEL_MODEL,
         "instruction": (
             "수익률·체결·신호·후보 funnel을 정량 분석하라. 비교 가능한 수치와 "
             "데이터 한계를 구분하고, 제공되지 않은 값을 추정하지 마라. 오늘 근거로 "
@@ -53,10 +45,8 @@ ROLES = {
     },
     "grok": {
         "role": "skeptic / anomaly detector",
-        "provider": "cursor-cli",
-        "model": CURSOR_SKEPTIC_MODEL,
-        "fallback_provider": "gemini",
-        "fallback_model": GEMINI_PANEL_PRO_MODEL,
+        "provider": "gemini",
+        "model": GEMINI_PANEL_PRO_MODEL,
         "instruction": (
             "이상치·장부 불일치·PIT/미래참조·데이터 누락·운영 실패 가능성을 "
             "공격적으로 찾되, JSON에 없는 사실은 만들지 마라. 다른 개선안의 "
@@ -67,8 +57,6 @@ ROLES = {
         "role": "Risk Manager",
         "provider": "gemini",
         "model": GEMINI_PANEL_FLASH_MODEL,
-        "fallback_provider": "anthropic",
-        "fallback_model": ANTHROPIC_PANEL_MODEL,
         "instruction": (
             "노출·현금·손실·거절 사유·체결 및 시스템 위험을 평가하라. "
             "universe membership과 주문 실행 Risk를 혼동하지 마라. 개선안의 "
@@ -116,6 +104,17 @@ PANEL_RESEARCH_RULES = (
     "구분하라. missing-price-setup은 가격 자료 누락이 아니라 정상 패턴 미충족이다. "
 )
 
+# Analysts are plain API calls: no MCP, no web search. Telling them to call a
+# tool they do not have made gemini-4-neon emit MALFORMED_FUNCTION_CALL.
+ANALYST_EVIDENCE_RULES = (
+    "제공 JSON만으로 판단하라. 분석가는 도구·검색을 쓸 수 없다. "
+    "toss_paper_panel_evidence나 웹 검색을 호출하거나 호출한 것처럼 쓰지 마라. "
+    "내부 paper 사실이 생략됐거나 서로 충돌하면 추정하지 말고 '패널 JSON 생략'으로 "
+    "표시해 final judge가 확인할 항목으로 남겨라. 찾지 못한 정보는 '패널 JSON 생략', "
+    "'원천 데이터 없음' 중 하나로 구분하라. missing-price-setup은 가격 자료 누락이 "
+    "아니라 정상 패턴 미충족이다. "
+)
+
 IMPROVEMENT_DEBATE = (
     "정상 작동 여부 감사에 그치지 말고 오늘 evidence에서 후보 발굴·진입·사이징·"
     "청산·데이터·설명력을 개선할 반증 가능한 가설을 찾아라. 각 가설은 문제, 근거, "
@@ -124,10 +123,6 @@ IMPROVEMENT_DEBATE = (
     "확인하라. 사후 상승만으로 gate 완화나 소급 체결을 제안하지 말고, 근거가 "
     "부족하면 규칙 변경 대신 다음 측정 항목을 제안하라. "
 )
-
-
-def _cursor_mcp_config() -> dict[str, Any]:
-    return {"mcpServers": {"toss-panel": {"url": PAPER_MCP_URL}}}
 
 
 def _post(
@@ -246,7 +241,13 @@ def _direct_gemini_call(
     started_at = datetime.now(UTC)
     body = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": max_tokens,
+            # Same cap as the automation proxy: uncapped thinking spent the
+            # whole output budget and returned no text.
+            "thinkingConfig": {"thinkingLevel": "low"},
+        },
     }
     request = urllib.request.Request(
         f"{GEMINI_API_BASE_URL}/v1beta/models/{model}:generateContent",
@@ -379,128 +380,14 @@ def _direct_api_fallback(
     raise RuntimeError("no configured fallback API provider available")
 
 
-def _cursor_call(name: str, prompt: str) -> dict[str, Any]:
+def _analyst_call(name: str, prompt: str) -> dict[str, Any]:
     spec = ROLES[name]
-    role = str(spec["role"])
-    preferred = str(spec.get("provider") or "cursor-cli")
-    model = str(spec["model"])
-    fallback_provider = str(spec.get("fallback_provider") or "anthropic")
-    fallback_model = str(spec.get("fallback_model") or ANTHROPIC_PANEL_MODEL)
-
-    if preferred == "cursor-cli":
-        try:
-            return _cursor_cli_call(
-                name=name, model=model, role=role, prompt=prompt
-            )
-        except (OSError, RuntimeError, TypeError, subprocess.SubprocessError):
-            return _direct_api_fallback(
-                preferred=fallback_provider,
-                preferred_model=fallback_model,
-                role=role,
-                prompt=prompt,
-            )
-
-    try:
-        return _direct_api_fallback(
-            preferred=preferred,
-            preferred_model=model,
-            role=role,
-            prompt=prompt,
-        )
-    except (OSError, RuntimeError, TypeError, subprocess.SubprocessError):
-        return _cursor_cli_call(
-            name=name, model=CURSOR_QUANT_MODEL, role=role, prompt=prompt
-        )
-
-
-def _cursor_cli_call(
-    *,
-    name: str,
-    model: str,
-    role: str,
-    prompt: str,
-) -> dict[str, Any]:
-    started_at = datetime.now(UTC)
-    env = dict(os.environ)
-    if Path("/opt/data").is_dir():
-        env["HOME"] = "/opt/data"
-        env["XDG_CONFIG_HOME"] = "/opt/data/.config"
-    with tempfile.TemporaryDirectory(prefix=f"toss-panel-{name}-") as temp_dir:
-        cursor_dir = Path(temp_dir) / ".cursor"
-        cursor_dir.mkdir()
-        (cursor_dir / "mcp.json").write_text(
-            json.dumps(_cursor_mcp_config(), separators=(",", ":"))
-        )
-        process = subprocess.run(
-            [
-                CURSOR_AGENT,
-                "-p",
-                "--trust",
-                "--mode",
-                "ask",
-                "--approve-mcps",
-                "--workspace",
-                temp_dir,
-                "--model",
-                model,
-                "--output-format",
-                "json",
-                prompt,
-            ],
-            cwd=temp_dir,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-    finished_at = datetime.now(UTC)
-    if process.returncode != 0:
-        detail = (process.stderr or process.stdout).strip()
-        suffix = f": {detail[:1000]}" if detail else ""
-        raise RuntimeError(
-            f"{name} agent failed with exit {process.returncode}{suffix}"
-        )
-    try:
-        payload = _parse_cli_json_stdout(process.stdout)
-    except json.JSONDecodeError as error:
-        raise RuntimeError(f"{name} agent returned invalid JSON") from error
-    if not isinstance(payload, dict):
-        raise TypeError(f"{name} agent returned invalid JSON")
-    content = payload.get("result") or payload.get("content") or payload.get("text")
-    if not isinstance(content, str) or not content.strip():
-        raise RuntimeError(f"{name} agent returned empty content")
-    usage = payload.get("usage")
-    usage = usage if isinstance(usage, dict) else {}
-    prompt_tokens = _token(usage, "inputTokens", "promptTokens")
-    completion_tokens = _token(usage, "outputTokens", "completionTokens")
-    return {
-        "role": role,
-        "provider": "cursor-agent",
-        "model": model,
-        "content": content.strip()[:5000],
-        "startedAt": started_at.isoformat(),
-        "finishedAt": finished_at.isoformat(),
-        "promptTokens": prompt_tokens,
-        "completionTokens": completion_tokens,
-        "totalTokens": max(
-            _token(usage, "totalTokens"), prompt_tokens + completion_tokens
-        ),
-        "cacheReadTokens": _token(usage, "cacheReadTokens"),
-        "cacheWriteTokens": _token(usage, "cacheWriteTokens"),
-    }
-
-
-def _parse_cli_json_stdout(raw: str) -> object:
-    text = raw.strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        for line in reversed(text.splitlines()):
-            candidate = line.strip()
-            if candidate.startswith("{") and candidate.endswith("}"):
-                return json.loads(candidate)
-        raise
+    return _direct_api_fallback(
+        preferred=str(spec["provider"]),
+        preferred_model=str(spec["model"]),
+        role=str(spec["role"]),
+        prompt=prompt,
+    )
 
 
 def _token(usage: dict[str, Any], *keys: str) -> int:
@@ -546,7 +433,7 @@ def _independent_prompt(
         f"{spec['role']}다. {spec['instruction']} "
         f"{timing_guard} "
         "다른 분석가 의견은 아직 없다. "
-        f"{PANEL_RESEARCH_RULES}"
+        f"{ANALYST_EVIDENCE_RULES}"
         "middaySnapshotV2가 있으면 마지막 사유만 반복하지 말고 firstReason→lastReason "
         "변화, transitionCount, reasonClass, changedFacts를 우선 분석하라. "
         "changedFacts가 비었으면 '새로 바뀐 핵심 사실 없음'이라고 짧게 쓰고 같은 결론을 "
@@ -581,8 +468,7 @@ def _review_prompt(
         f"{IMPROVEMENT_DEBATE}"
         "다른 분석가의 개선 가설 각각을 채택/기각/추가 자료로 판정하고, 중복 제안은 "
         "합치며 숨은 비용과 반증 조건을 지적하라. "
-        "독립 의견의 [검색 근거]를 먼저 재사용하고, 아직 풀리지 않은 충돌에만 "
-        f"{PANEL_RESEARCH_RULES}"
+        f"{ANALYST_EVIDENCE_RULES}"
         f"{MARKET_CRITIQUE}"
         "한국어 900자 이내 작성. 매매 지시 금지.\n"
         f"PANEL_ID={panel_id}\n"
@@ -778,7 +664,7 @@ def _run_round(
     errors: list[Exception] = []
     for name, prompt in prompts.items():
         try:
-            opinion = _cursor_call(name, prompt)
+            opinion = _analyst_call(name, prompt)
         except Exception as error:  # noqa: BLE001 - preserve peer results
             errors.append(error)
             continue

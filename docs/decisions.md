@@ -1,5 +1,20 @@
 # Architecture Decisions
 
+## ADR-019 Remove the Cursor CLI from the daily panel
+
+Status: accepted 2026-12-22; supersedes the Cursor parts of the daily panel ADRs
+
+- The panel runner no longer starts `cursor-agent`. In the two weeks before
+  removal all 52 quant and skeptic opinions had already come from the API
+  fallback.
+- Analysts are direct API calls without MCP or web search: quant
+  `anthropic/claude-sonnet-5-5`, skeptic `gemini/gemini-4-neon`, Risk
+  `gemini/gemini-3.8-flash`, each falling back to the other provider. Stage
+  names keep the keys `gpt`, `grok`, and `gemini` for stored history.
+- Analyst prompts state that no tool is available and route omitted facts to
+  the judge. The bounded `toss_paper_panel_evidence` and official-web research
+  rules remain only in the judge prompt.
+
 ## ADR-018 Hold-period exits and a minimum trade risk floor
 
 Status: accepted 2026-12-22

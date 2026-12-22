@@ -358,27 +358,53 @@ class MonitoringAssetsTest(unittest.TestCase):
     def test_hermes_panel_runner_uses_read_only_fixed_models(self) -> None:
         source = (ROOT / "automation" / "hermes-panel-runner.py").read_text()
 
-        self.assertNotIn('"gpt-5.6-sol-medium"', source)
-        self.assertIn('"gpt-5.6-sol-high-fast"', source)
-        self.assertIn('"grok-4.7-high-fast"', source)
+        self.assertIn('"claude-sonnet-5-5"', source)
         self.assertIn('"claude-opus-5-5"', source)
         self.assertIn('"gemini-3.8-flash"', source)
         self.assertIn('"gemini-4-neon"', source)
-        self.assertIn('"--mode"', source)
-        self.assertIn('"ask"', source)
-        self.assertIn('"--approve-mcps"', source)
-        self.assertIn('"--workspace"', source)
-        self.assertIn('"toss-panel"', source)
-        self.assertIn("toss-trader-paper-mcp:8090/panel-mcp", source)
         self.assertIn('"web,toss-panel"', source)
         self.assertIn('"--ignore-rules"', source)
         self.assertNotIn('"--safe-mode"', source)
         self.assertNotIn('"--sandbox"', source)
         self.assertNotIn("docker exec", source)
-        self.assertIn('env["HOME"] = "/opt/data"', source)
-        self.assertIn('env["XDG_CONFIG_HOME"] = "/opt/data/.config"', source)
-        self.assertIn("process.stderr or process.stdout", source)
         self.assertIn("/workflow/daily-panel-complete", source)
+
+    def test_hermes_panel_runner_no_longer_uses_the_cursor_cli(self) -> None:
+        source = (ROOT / "automation" / "hermes-panel-runner.py").read_text()
+        namespace = runpy.run_path(
+            str(ROOT / "automation" / "hermes-panel-runner.py")
+        )
+
+        for removed in ("cursor", "--approve-mcps", "gpt-5.6", "grok-4.7"):
+            self.assertNotIn(removed, source.lower())
+        self.assertEqual(
+            {
+                name: (spec["provider"], spec["model"])
+                for name, spec in namespace["ROLES"].items()
+            },
+            {
+                "gpt": ("anthropic", "claude-sonnet-5-5"),
+                "grok": ("gemini", "gemini-4-neon"),
+                "gemini": ("gemini", "gemini-3.8-flash"),
+            },
+        )
+        calls: list[tuple[str, str]] = []
+
+        def fake_provider(*, provider, model, prompt, role, **_):
+            calls.append((provider, model))
+            if len(calls) == 1:
+                raise RuntimeError("primary down")
+            return {"role": role, "provider": provider, "model": model}
+
+        analyst = namespace["_analyst_call"]
+        analyst.__globals__["_call_provider_api"] = fake_provider
+        opinion = analyst("grok", "prompt")
+
+        self.assertEqual(
+            calls,
+            [("gemini", "gemini-4-neon"), ("anthropic", "claude-sonnet-5-5")],
+        )
+        self.assertEqual(opinion["provider"], "anthropic")
 
     def test_hermes_panel_agents_can_research_only_cutoff_evidence(self) -> None:
         namespace = runpy.run_path(
@@ -401,25 +427,25 @@ class MonitoringAssetsTest(unittest.TestCase):
             {"gpt": {"content": "독립 의견"}},
             panel_id=panel_id,
         )
-        config = namespace["_cursor_mcp_config"]()
-
-        self.assertEqual(
-            config,
-            {
-                "mcpServers": {
-                    "toss-panel": {
-                        "url": "http://toss-trader-paper-mcp:8090/panel-mcp"
-                    }
-                }
-            },
+        judge = namespace["_judge_prompt"](
+            context,
+            {"gpt": {"content": "독립 의견"}},
+            {"gpt": {"content": "검토 의견"}},
+            panel_id=panel_id,
         )
+
+        # Only the judge keeps the bounded research rules; analysts have no
+        # tools and must not be told to call one.
+        self.assertIn("toss_paper_panel_evidence를 최대 2회", judge)
+        self.assertIn("공식 웹", judge)
+        self.assertIn("post-cutoff-research", judge)
+        self.assertIn("임의 SQL·terminal", judge)
         for prompt in (independent, review):
             self.assertIn(f"PANEL_ID={panel_id}", prompt)
-            self.assertIn("toss_paper_panel_evidence", prompt)
-            self.assertIn("최대 2회", prompt)
-            self.assertIn("공식 웹", prompt)
-            self.assertIn("post-cutoff-research", prompt)
-            self.assertIn("임의 SQL·terminal", prompt)
+            self.assertIn("분석가는 도구·검색을 쓸 수 없다", prompt)
+            self.assertIn("패널 JSON 생략", prompt)
+            self.assertNotIn("최대 2회 호출하라", prompt)
+            self.assertNotIn("공식 웹", prompt)
             self.assertIn("missing-price-setup", prompt)
             self.assertIn("dailyCandidates는 해당 portfolio가 arm 가능한", prompt)
             self.assertIn("openingBarPending", prompt)

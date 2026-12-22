@@ -42,7 +42,7 @@ class PaperLedgerTest(unittest.TestCase):
             "panel_id": panel_id,
             "stage": "independent:gpt",
             "role": "quant analyst",
-            "provider": "cursor-agent",
+            "provider": "anthropic",
             "model": "gpt-5.6-sol-medium",
             "content": "정량 의견",
             "started_at": now,

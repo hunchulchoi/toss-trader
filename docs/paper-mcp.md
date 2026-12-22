@@ -5,8 +5,9 @@
 
 분석 sidecar `hermes-analysis`에는 MCP나 다른 tool을 연결하지 않는다.
 `automation/hermes-analysis/config.yaml`의 `mcp_servers: {}`는 유지한다. 별도인
-중간·마감 패널 runner는 main Hermes 안에서 Cursor subprocess마다 임시
-`.cursor/mcp.json`을 만들고 panel 전용 endpoint `toss-panel` 하나만 연결한다.
+중간·마감 패널 runner는 main Hermes 안에서 돌며, 분석가 3명은 도구 없는 직접
+API 호출이다. panel 전용 endpoint `toss-panel`은 Hermes judge의 CLI fallback만
+쓴다(Cursor CLI는 2026-12-22 제거).
 
 Alertmanager Telegram은 리포트·장애를 **밀어 넣는** 경로다. `/mcp`는 운영자가
 공용 Hermes에 **물어보는** 경로고, `/panel-mcp`는 정해진 중간·마감 분석에서만
@@ -89,8 +90,8 @@ infisical run --env=prod --path=/ -- \
 ```
 
 공용 Hermes 컨테이너에 두 endpoint를 별도 이름으로 등록한다. `toss-paper`의
-기존 세 도구만 Telegram에 활성화한다. `toss-panel`은 daily runner의 제한
-프롬프트와 임시 Cursor MCP에서만 사용한다. 분석 sidecar `hermes-analysis`에는
+기존 세 도구만 Telegram에 활성화한다. `toss-panel`은 daily runner의 Hermes
+judge CLI fallback(`--toolsets web,toss-panel`)에서만 사용한다. 분석 sidecar `hermes-analysis`에는
 등록하지 않는다.
 
 실계좌 조회 우회를 막기 위해 공용 Hermes의 `SOUL.md`는

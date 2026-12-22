@@ -679,8 +679,8 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
             panel_id="panel-1",
             stage="independent:gpt",
             role="quant analyst",
-            provider="cursor-agent",
-            model="gpt-5.6-sol-high-fast",
+            provider="unpriced",
+            model="panel-model",
             content="quant ok",
             started_at=now,
             finished_at=now,
@@ -720,7 +720,7 @@ class V3MultiLlmAndAdvisorTest(unittest.TestCase):
         )
         self.assertIn("[오늘 토큰 사용량]", text)
         self.assertIn("총 25,500 tok", text)
-        self.assertIn("cursor-agent/gpt-5.6-sol-high-fast: 9,000 tok (1회, Cursor CLI)", text)
+        self.assertIn("unpriced/panel-model: 9,000 tok (1회, API)", text)
         self.assertIn("anthropic/claude-opus-5-5: 12,000 tok (1회, ~$0.3000)", text)
         self.assertIn("hermes_trade: 4,500 tok (1회)", text)
         self.assertIn("[모의 계좌 잔액]", text)

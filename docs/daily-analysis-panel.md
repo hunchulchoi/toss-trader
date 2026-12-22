@@ -10,14 +10,17 @@ itself.
 
 The main Hermes container polls that queue with
 `automation/hermes-panel-runner.py`. The script is intentionally fixed-purpose:
-Cursor runs in `--mode ask` from a disposable empty workspace, no prompt becomes
-a shell command, and n8n receives neither Docker access nor Cursor
-authentication. Each Cursor subprocess gets one ephemeral MCP server:
-`toss-panel`, whose `/panel-mcp` endpoint exposes only the cutoff evidence tool.
+no prompt becomes a shell command and n8n receives no Docker access. The three
+analysts are direct API calls without tools (the Cursor CLI was removed on
+2026-12-22): quant on Anthropic `claude-sonnet-5-5`, skeptic on Gemini
+`gemini-4-neon`, Risk on Gemini `gemini-3.8-flash`, each falling back to the
+other provider. Only the Hermes judge's CLI fallback can reach `toss-panel`,
+whose `/panel-mcp` endpoint exposes only the cutoff evidence tool.
 
 ## Rounds
 
-1. Grok quant, Grok skeptic, and Gemini Risk analyze the same JSON independently.
+1. The quant, skeptic, and Risk analysts analyze the same JSON independently.
+   Stage names keep the historical keys `gpt`, `grok`, and `gemini`.
 2. Each model receives all three labeled independent opinions and reviews their
    agreement, conflicts, and overclaims.
 3. Hermes receives the briefing JSON plus all six responses and produces the
@@ -28,7 +31,8 @@ authentication. Each Cursor subprocess gets one ephemeral MCP server:
 
 JSON is still the primary evidence. When a fill timestamp, ledger cash, full
 reason transition, Risk decision, D-1 bar, or key 1m bar is omitted or conflicts,
-an agent may call `toss_paper_panel_evidence` at most twice. The fixed tool accepts
+an analyst marks it as a panel omission for the judge; analysts cannot call
+tools. The judge may call `toss_paper_panel_evidence` at most twice. The fixed tool accepts
 only the claimed `panelId`, `session-summary`, or up to ten exact symbols for
 `symbol-trace`. PostgreSQL is session read-only and every query is bounded by the
 panel's stored `briefing.observedAt`; no arbitrary SQL or order path exists.

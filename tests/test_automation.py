@@ -411,7 +411,7 @@ class WorkflowTaskServiceTest(unittest.TestCase):
                 {
                     "stage": stage,
                     "role": "final judge" if stage == "judge:hermes" else "analyst",
-                    "provider": "hermes" if stage == "judge:hermes" else "cursor-agent",
+                    "provider": "hermes" if stage == "judge:hermes" else "anthropic",
                     "model": "hermes-default" if stage == "judge:hermes" else "model",
                     "content": "최종 판정" if stage == "judge:hermes" else stage,
                     "startedAt": now.isoformat(),
