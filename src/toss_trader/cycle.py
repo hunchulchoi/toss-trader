@@ -31,6 +31,7 @@ from .risk import RiskDecision
 from .screening import MarketRegime, analyze_market
 from .setup_screening import (
     DEFAULT_POSITION_SIZING_POLICY,
+    LIVE_MIN_TRADE_RISK_RATE,
     EntryGateDecision,
     PositionSizingPolicy,
     SetupType,
@@ -72,6 +73,7 @@ HERMES_EXPERIMENTAL_SIZING_POLICY = PositionSizingPolicy(
     max_open_heat_rate=Decimal("0.12"),
     max_cluster_heat_rate=Decimal("0.06"),
     atr_stop_multiple=Decimal("1.8"),
+    min_trade_risk_rate=LIVE_MIN_TRADE_RISK_RATE,
 )
 
 

@@ -139,9 +139,10 @@ valuation tier는 기록하지만 현재 실제 수량 배수는 항상 `1.0`이
 
 | 제한 | Rule | Hermes experimental |
 |---|---:|---:|
-| 1회 위험 예산 | equity의 0.5% | equity의 2% |
-| 전체 open heat | equity의 2% | equity의 6% |
-| cluster heat | equity의 1% | equity의 6% |
+| 1회 위험 예산 | equity의 1.5% | equity의 3% |
+| 전체 open heat | equity의 6% | equity의 12% |
+| cluster heat | equity의 3% | equity의 6% |
+| 최소 거래 위험 | 1회 예산의 25% | 1회 예산의 25% |
 | 주문 금액 | 700,000원 | 700,000원 |
 | 가용 현금 | 비용 포함 초과 금지 | 비용 포함 초과 금지 |
 
@@ -149,6 +150,9 @@ valuation tier는 기록하지만 현재 실제 수량 배수는 항상 `1.0`이
 취급한다. Hermes의 6% cluster heat는 이 단일 UNKNOWN bucket 전체 한도다.
 같은 cycle의 앞선 후보가 fill되기 전이라도 heat와 cash를 임시
 예약해 뒤 후보의 중복 사용을 막는다. 계산 결과가 1주 미만이면 BUY하지 않는다.
+모든 한도를 적용한 뒤 계획 위험(planned heat)이 1회 위험 예산의 25% 미만이면
+남은 heat·현금 자투리로 보고 BUY하지 않는다(`min-trade-risk`). open heat는
+trailing stop이 진입가 이상으로 올라간 포지션을 0으로 계산한다(ADR-017).
 
 ## Position and exit state machine
 
@@ -162,7 +166,8 @@ BUY 직전에 `paper_v2_position_plans`를 먼저 저장한다. RiskManager·Her
    시가로 SELL 후보를 만든다.
 2. pullback 포지션의 이후 완결 일봉 종가가 MA50 아래면 structure invalidation.
 3. 1분봉 저가가 stop에 닿으면 즉시 같은 봉에서 체결하지 않고 다음 완결
-   1분봉 시가로 hard-stop SELL 후보를 만든다.
+   1분봉 시가로 hard-stop SELL 후보를 만든다. stop·target·trailing 판정은
+   진입(`opened_at`) 이후에 완결된 봉만 쓴다. 진입 전 당일 봉은 보지 않는다.
 4. SELL fill 후 v2 plan을 제거한다.
 
 plan 없는 legacy 포지션이 하나라도 있으면 신규 v2 BUY를 fail-closed한다. 해당

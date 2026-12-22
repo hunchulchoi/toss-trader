@@ -693,6 +693,66 @@ class PositionSizingTest(unittest.TestCase):
         self.assertFalse(cluster_blocked.approved)
         self.assertIn("cluster-heat", cluster_blocked.limiting_factors)
 
+    def test_live_policy_skips_leftover_heat_and_cash_dust(self) -> None:
+        # 2026-12-22 Rule 097800: 1 share, 353 KRW of heat, with the 6% open
+        # heat nearly used up.
+        common = {
+            "symbol": "005930",
+            "equity": Decimal(1000000),
+            "reference_price": Decimal(10000),
+            "stop_price": Decimal(9600),
+            "atr": Decimal(200),
+            "current_cluster_heat": Decimal(0),
+        }
+        heat_dust = position_size_reference(
+            **common,
+            available_cash=Decimal(1000000),
+            current_open_heat=Decimal(59000),
+        )
+        cash_dust = position_size_reference(
+            **common,
+            available_cash=Decimal(25000),
+            current_open_heat=Decimal(0),
+        )
+        research = position_size_reference(
+            **common,
+            available_cash=Decimal(1000000),
+            current_open_heat=Decimal(59000),
+            policy=PositionSizingPolicy(),
+        )
+        at_floor = position_size_reference(
+            **common,
+            available_cash=Decimal(1000000),
+            current_open_heat=Decimal(56000),
+        )
+
+        for dust in (heat_dust, cash_dust):
+            self.assertFalse(dust.approved)
+            self.assertEqual(dust.quantity, Decimal(0))
+            self.assertEqual(dust.planned_heat, Decimal(0))
+            self.assertIn("min-trade-risk", dust.limiting_factors)
+            self.assertIn("below-one-lot", dust.limiting_factors)
+        self.assertGreater(research.quantity, Decimal(0))
+        self.assertNotIn("min-trade-risk", research.limiting_factors)
+        self.assertTrue(at_floor.approved)
+        self.assertGreaterEqual(at_floor.planned_heat, Decimal(3750))
+
+    def test_live_policy_keeps_an_intended_single_lot(self) -> None:
+        # 2026-12-18 068270: one 213,000 KRW share carries a full risk unit.
+        result = position_size_reference(
+            symbol="068270",
+            equity=Decimal(1000000),
+            reference_price=Decimal(213000),
+            stop_price=Decimal(198000),
+            atr=Decimal(8000),
+            available_cash=Decimal(700000),
+            current_open_heat=Decimal(0),
+            current_cluster_heat=Decimal(0),
+        )
+
+        self.assertEqual(result.quantity, Decimal(1))
+        self.assertNotIn("min-trade-risk", result.limiting_factors)
+
     def test_atr_floor_can_reduce_quantity(self) -> None:
         common = {
             "symbol": "005930",

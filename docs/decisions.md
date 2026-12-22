@@ -1,5 +1,26 @@
 # Architecture Decisions
 
+## ADR-018 Hold-period exits and a minimum trade risk floor
+
+Status: accepted 2026-12-22
+
+- A v2 position plan reacts only to completed 1m bars stamped after
+  `opened_at`. Earlier bars of the entry session never ratchet the high-water
+  mark or trigger a stop, target, or trailing exit. Before this, the 10:05
+  Hunter entries of 2026-12-14 (`082740`) and 2026-12-16 (`142210`) were
+  stopped by the 09:00–09:01 bars and filled at the 09:01–09:02 open. Those
+  two paper fills stay in the ledger as recorded.
+- Live sizing (`DEFAULT_POSITION_SIZING_POLICY` and
+  `HERMES_EXPERIMENTAL_SIZING_POLICY`, including the Hunter liquidity policy)
+  skips an entry whose final planned heat is below 25% of the per-trade risk
+  budget (`min_trade_risk_rate=0.25`). The check runs after heat, cluster,
+  order, cash, and single-lot limits and reports `min-trade-risk` with
+  `below-one-lot`. Leftover heat or cash no longer buys one-share positions
+  that use a daily BUY and one of ten position slots.
+- A single high-priced lot that carries a real risk unit is still allowed.
+  Research and shadow policies keep the floor at `0`.
+- `TRADING_ENABLED=false` (paper-only) is unchanged.
+
 ## ADR-017 Toss Trader v3 active strategy, smart exits, dynamic heat, and direct Anthropic/Gemini LLM engine
 
 Status: accepted 2026-12-03

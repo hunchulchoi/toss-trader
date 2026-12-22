@@ -483,6 +483,9 @@ class PositionSizingPolicy:
     atr_stop_multiple: Decimal = Decimal("1.8")
     lot_size: Decimal = Decimal(1)
     min_lot_risk_tolerance: Decimal = Decimal("1.5")
+    # Skip an entry whose final planned heat is below this share of the
+    # per-trade budget. 0 disables the floor (research/shadow policies).
+    min_trade_risk_rate: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,7 +494,10 @@ class SlippageAssumption:
     exit_rate: Decimal = Decimal(0)
 
 
-DEFAULT_POSITION_SIZING_POLICY = PositionSizingPolicy()
+LIVE_MIN_TRADE_RISK_RATE = Decimal("0.25")
+DEFAULT_POSITION_SIZING_POLICY = PositionSizingPolicy(
+    min_trade_risk_rate=LIVE_MIN_TRADE_RISK_RATE
+)
 NO_SLIPPAGE = SlippageAssumption()
 
 
@@ -804,6 +810,19 @@ def position_size_reference(
         )
         if one_lot_heat <= relaxed_cap and one_lot_cash <= available_cash:
             quantity = policy.lot_size
+    below_min_trade_risk = False
+    if quantity > 0 and policy.min_trade_risk_rate > 0:
+        # Leftover heat or cash can still fit a lot or two. Such a position
+        # cannot move the portfolio but uses a daily BUY and a position slot.
+        sized_heat, _ = _round_trip_risk(
+            symbol=symbol,
+            quantity=quantity,
+            entry_price=entry_price,
+            exit_price=exit_price,
+        )
+        if sized_heat < per_trade_budget * policy.min_trade_risk_rate:
+            below_min_trade_risk = True
+            quantity = Decimal(0)
     if quantity <= 0:
         quantity = Decimal(0)
         planned_heat = Decimal(0)
@@ -827,6 +846,7 @@ def position_size_reference(
         usable=usable,
         reduced_for_risk_costs=reduced_for_risk_costs,
         reduced_for_cash_costs=reduced_for_cash_costs,
+        below_min_trade_risk=below_min_trade_risk,
     )
     return PositionSizeReference(
         approved=quantity > 0,
@@ -886,6 +906,7 @@ def _limiting_factors(
     usable: Decimal,
     reduced_for_risk_costs: bool,
     reduced_for_cash_costs: bool,
+    below_min_trade_risk: bool = False,
 ) -> tuple[str, ...]:
     factors: list[str] = []
     if usable == per_trade_budget:
@@ -900,6 +921,8 @@ def _limiting_factors(
         factors.append("available-cash")
     if reduced_for_risk_costs:
         factors.append("round-trip-costs")
+    if below_min_trade_risk:
+        factors.append("min-trade-risk")
     if quantity == 0:
         factors.append("below-one-lot")
     return tuple(dict.fromkeys(factors))

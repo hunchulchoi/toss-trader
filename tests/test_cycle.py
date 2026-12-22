@@ -757,31 +757,31 @@ class PaperCycleRunnerTest(unittest.TestCase):
                     market_open + timedelta(minutes=61),
                     open_price="10.1",
                     low_price="10",
-                    volume="100",
+                    volume="400000",
                 ),
                 _minute_bar(
                     market_open + timedelta(minutes=62),
                     open_price="10.1",
                     low_price="10",
-                    volume="100",
+                    volume="400000",
                 ),
                 _minute_bar(
                     market_open + timedelta(minutes=63),
                     open_price="10.1",
                     low_price="10",
-                    volume="100",
+                    volume="400000",
                 ),
                 _minute_bar(
                     market_open + timedelta(minutes=64),
                     open_price="10.1",
                     low_price="10",
-                    volume="100",
+                    volume="400000",
                 ),
                 _minute_bar(
                     market_open + timedelta(minutes=65),
                     open_price="10.2",
                     low_price="10.1",
-                    volume="100",
+                    volume="400000",
                 ),
             ],
         )
@@ -817,7 +817,7 @@ class PaperCycleRunnerTest(unittest.TestCase):
         self.assertGreater(result.items[0].signal.reference_price, Decimal("10.2"))
         self.assertLessEqual(
             result.items[0].signal.notional,
-            Decimal(1012) * Decimal("0.10"),
+            Decimal(4048000) * Decimal("0.10"),
         )
         plan = self.paper_ledger.v2_position_plan("005930")
         assert plan is not None
