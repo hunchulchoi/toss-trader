@@ -234,6 +234,7 @@ class PaperLedgerStore(Protocol):
         *,
         high_water_mark: Decimal,
         trailing_stop_price: Decimal | None,
+        evaluated_through: datetime | None = None,
     ) -> None: ...
 
     def mark_v2_exit_pending(
@@ -396,6 +397,7 @@ class PaperLedger:
             ("high_water_mark", "TEXT"),
             ("atr14", "TEXT"),
             ("max_hold_sessions", "INTEGER"),
+            ("exit_evaluated_through", "TEXT"),
         ):
             _sqlite_add_column(
                 self._connection, "paper_v2_position_plans", col, col_type
@@ -1046,8 +1048,8 @@ class PaperLedger:
                     entry_price, stop_price, planned_heat, ma50, signal_close,
                     opened_at, exit_pending_reason, exit_triggered_at,
                     target_price, trailing_stop_price, high_water_mark,
-                    atr14, max_hold_sessions
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    atr14, max_hold_sessions, exit_evaluated_through
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (portfolio_id, symbol) DO UPDATE SET
                     cluster_id=excluded.cluster_id,
                     setup_session=excluded.setup_session,
@@ -1065,7 +1067,8 @@ class PaperLedger:
                     trailing_stop_price=excluded.trailing_stop_price,
                     high_water_mark=excluded.high_water_mark,
                     atr14=excluded.atr14,
-                    max_hold_sessions=excluded.max_hold_sessions""",
+                    max_hold_sessions=excluded.max_hold_sessions,
+                    exit_evaluated_through=excluded.exit_evaluated_through""",
                 _v2_plan_values(self._portfolio_id, plan, serialize=True),
             )
 
@@ -1075,7 +1078,7 @@ class PaperLedger:
                       stop_price, planned_heat, ma50, signal_close, opened_at,
                       exit_pending_reason, exit_triggered_at,
                       target_price, trailing_stop_price, high_water_mark,
-                      atr14, max_hold_sessions
+                      atr14, max_hold_sessions, exit_evaluated_through
                FROM paper_v2_position_plans
                WHERE portfolio_id=? AND symbol=?""",
             (self._portfolio_id, symbol),
@@ -1088,7 +1091,7 @@ class PaperLedger:
                       stop_price, planned_heat, ma50, signal_close, opened_at,
                       exit_pending_reason, exit_triggered_at,
                       target_price, trailing_stop_price, high_water_mark,
-                      atr14, max_hold_sessions
+                      atr14, max_hold_sessions, exit_evaluated_through
                FROM paper_v2_position_plans WHERE portfolio_id=?""",
             (self._portfolio_id,),
         ).fetchall()
@@ -1101,6 +1104,7 @@ class PaperLedger:
         *,
         high_water_mark: Decimal,
         trailing_stop_price: Decimal | None,
+        evaluated_through: datetime | None = None,
     ) -> None:
         if high_water_mark <= 0:
             raise ValueError("high_water_mark must be positive")
@@ -1109,11 +1113,15 @@ class PaperLedger:
         with self._connection:
             cursor = self._connection.execute(
                 """UPDATE paper_v2_position_plans
-                   SET high_water_mark=?, trailing_stop_price=?
+                   SET high_water_mark=?, trailing_stop_price=?,
+                       exit_evaluated_through=COALESCE(?, exit_evaluated_through)
                    WHERE portfolio_id=? AND symbol=?""",
                 (
                     str(high_water_mark),
                     str(trailing_stop_price) if trailing_stop_price is not None else None,
+                    _aware_utc(evaluated_through).isoformat()
+                    if evaluated_through is not None
+                    else None,
                     self._portfolio_id,
                     symbol,
                 ),
@@ -1406,6 +1414,7 @@ class PostgresPaperLedger:
                     ("high_water_mark", "NUMERIC"),
                     ("atr14", "NUMERIC"),
                     ("max_hold_sessions", "INTEGER"),
+                    ("exit_evaluated_through", "TIMESTAMPTZ"),
                 ):
                     cursor.execute(
                         postgres_add_column_if_missing_sql(
@@ -2076,10 +2085,10 @@ class PostgresPaperLedger:
                     entry_price, stop_price, planned_heat, ma50, signal_close,
                     opened_at, exit_pending_reason, exit_triggered_at,
                     target_price, trailing_stop_price, high_water_mark,
-                    atr14, max_hold_sessions
+                    atr14, max_hold_sessions, exit_evaluated_through
                 ) VALUES (
                     %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s
                 )
                 ON CONFLICT (portfolio_id, symbol) DO UPDATE SET
                     cluster_id=excluded.cluster_id,
@@ -2098,7 +2107,8 @@ class PostgresPaperLedger:
                     trailing_stop_price=excluded.trailing_stop_price,
                     high_water_mark=excluded.high_water_mark,
                     atr14=excluded.atr14,
-                    max_hold_sessions=excluded.max_hold_sessions""",
+                    max_hold_sessions=excluded.max_hold_sessions,
+                    exit_evaluated_through=excluded.exit_evaluated_through""",
                 values,
             )
         self._connection.commit()
@@ -2110,7 +2120,7 @@ class PostgresPaperLedger:
                           stop_price, planned_heat, ma50, signal_close, opened_at,
                           exit_pending_reason, exit_triggered_at,
                           target_price, trailing_stop_price, high_water_mark,
-                          atr14, max_hold_sessions
+                          atr14, max_hold_sessions, exit_evaluated_through
                    FROM paper_v2_position_plans
                    WHERE portfolio_id=%s AND symbol=%s""",
                 (self._portfolio_id, symbol),
@@ -2125,7 +2135,7 @@ class PostgresPaperLedger:
                           stop_price, planned_heat, ma50, signal_close, opened_at,
                           exit_pending_reason, exit_triggered_at,
                           target_price, trailing_stop_price, high_water_mark,
-                          atr14, max_hold_sessions
+                          atr14, max_hold_sessions, exit_evaluated_through
                    FROM paper_v2_position_plans WHERE portfolio_id=%s""",
                 (self._portfolio_id,),
             )
@@ -2139,6 +2149,7 @@ class PostgresPaperLedger:
         *,
         high_water_mark: Decimal,
         trailing_stop_price: Decimal | None,
+        evaluated_through: datetime | None = None,
     ) -> None:
         if high_water_mark <= 0:
             raise ValueError("high_water_mark must be positive")
@@ -2147,9 +2158,18 @@ class PostgresPaperLedger:
         with self._connection.cursor() as cursor:
             cursor.execute(
                 """UPDATE paper_v2_position_plans
-                   SET high_water_mark=%s, trailing_stop_price=%s
+                   SET high_water_mark=%s, trailing_stop_price=%s,
+                       exit_evaluated_through=COALESCE(%s, exit_evaluated_through)
                    WHERE portfolio_id=%s AND symbol=%s""",
-                (high_water_mark, trailing_stop_price, self._portfolio_id, symbol),
+                (
+                    high_water_mark,
+                    trailing_stop_price,
+                    _aware_utc(evaluated_through)
+                    if evaluated_through is not None
+                    else None,
+                    self._portfolio_id,
+                    symbol,
+                ),
             )
             if cursor.rowcount != 1:
                 self._connection.rollback()
@@ -2652,6 +2672,7 @@ def _v2_plan_values(
         plan.high_water_mark,
         plan.atr14,
         plan.max_hold_sessions,
+        plan.exit_evaluated_through,
     )
     if not serialize:
         return values
@@ -2715,6 +2736,13 @@ def _v2_plan_from_row(row: Sequence[object]) -> V2PositionPlan:
         if len(values) > 17 and values[17] is not None
         else None
     )
+    evaluated_through = (
+        values[18]
+        if len(values) > 18 and isinstance(values[18], datetime)
+        else datetime.fromisoformat(str(values[18]))
+        if len(values) > 18 and values[18] is not None
+        else None
+    )
     return V2PositionPlan(
         symbol=str(values[0]),
         cluster_id=str(values[1]),
@@ -2734,6 +2762,7 @@ def _v2_plan_from_row(row: Sequence[object]) -> V2PositionPlan:
         high_water_mark=high_water_mark,
         atr14=atr14,
         max_hold_sessions=max_hold_sessions,
+        exit_evaluated_through=evaluated_through,
     )
 
 

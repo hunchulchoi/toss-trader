@@ -1408,6 +1408,89 @@ class PaperCycleRunnerTest(unittest.TestCase):
             Decimal("9.1") * Decimal("0.9995"),
         )
 
+    def test_v2_trailing_stop_is_not_applied_to_bars_before_the_ratchet(
+        self,
+    ) -> None:
+        market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
+        entry_at = market_open + timedelta(minutes=5)
+        opening = [
+            _minute_bar(
+                market_open + timedelta(minutes=1),
+                open_price="10",
+                low_price="9.5",
+            ),
+            _minute_bar(entry_at, open_price="10", low_price="9.5"),
+        ]
+        strategy = FakeV2CycleStrategy(_v2_candidate(), list(opening))
+        client = WatchlistCandleClient(
+            {"005930": [Decimal(10), Decimal(12), Decimal(13), Decimal(10)]}
+        )
+        runner = self._runner(client, v2_strategy=strategy)
+
+        def run(minutes: int):
+            return runner.run(
+                symbols=("005930",), interval="1m", short_window=2, long_window=3,
+                quantity=Decimal(1), now=market_open + timedelta(minutes=minutes),
+            )
+
+        self.assertEqual(run(5).fill_count, 1)
+        entry = self.paper_ledger.v2_position_plan("005930")
+        assert entry is not None
+        breakeven = entry.entry_price * Decimal("1.003")
+        dip = _minute_bar(
+            market_open + timedelta(minutes=6), open_price="10", low_price="9.9"
+        )
+        rally = _minute_bar(
+            market_open + timedelta(minutes=7), open_price="10.6", low_price="10.5"
+        )
+        self.assertLess(dip.low_price, breakeven)
+        self.assertGreaterEqual(
+            rally.high_price,
+            entry.entry_price + (entry.entry_price - entry.stop_price) * Decimal("1.5"),
+        )
+        strategy.bars = [*opening, dip, rally]
+
+        # The rally locks breakeven above the earlier dip. The dip happened
+        # under the original stop and must not become a trailing-stop exit.
+        self.assertEqual(run(10).fill_count, 0)
+        locked = self.paper_ledger.v2_position_plan("005930")
+        assert locked is not None
+        self.assertEqual(locked.trailing_stop_price, breakeven)
+        self.assertEqual(locked.exit_evaluated_through, rally.timestamp)
+        self.assertIsNone(locked.exit_pending_reason)
+
+        strategy.bars = [
+            *strategy.bars,
+            _minute_bar(
+                market_open + timedelta(minutes=11),
+                open_price="10.3",
+                low_price="10.2",
+            ),
+        ]
+        self.assertEqual(run(15).fill_count, 0)
+
+        strategy.bars = [
+            *strategy.bars,
+            _minute_bar(
+                market_open + timedelta(minutes=16),
+                open_price="10.2",
+                low_price="10.0",
+            ),
+            _minute_bar(
+                market_open + timedelta(minutes=17),
+                open_price="10.1",
+                low_price="10.0",
+            ),
+        ]
+        stopped = run(20)
+
+        self.assertEqual(stopped.fill_count, 1)
+        assert stopped.items[0].fill is not None
+        self.assertEqual(stopped.items[0].fill.reason, "setup-v2.3 trailing-stop")
+        self.assertEqual(
+            stopped.items[0].fill.price, Decimal("10.1") * Decimal("0.9995")
+        )
+
     def test_v2_held_plan_without_exit_is_v2_idle(self) -> None:
         market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
         strategy = FakeV2CycleStrategy(

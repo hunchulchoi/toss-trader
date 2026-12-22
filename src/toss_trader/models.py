@@ -110,6 +110,8 @@ class V2PositionPlan:
     high_water_mark: Decimal | None = None
     atr14: Decimal | None = None
     max_hold_sessions: int | None = None
+    # Timestamp of the last 1m bar already checked for stop/target/trailing.
+    exit_evaluated_through: datetime | None = None
 
     def __post_init__(self) -> None:
         if not SYMBOL_PATTERN.fullmatch(self.symbol):
@@ -142,6 +144,16 @@ class V2PositionPlan:
             )
         ):
             raise ValueError("plan exit_triggered_at must include a timezone offset")
+        if (
+            self.exit_evaluated_through is not None
+            and (
+                self.exit_evaluated_through.tzinfo is None
+                or self.exit_evaluated_through.utcoffset() is None
+            )
+        ):
+            raise ValueError(
+                "plan exit_evaluated_through must include a timezone offset"
+            )
         if self.target_price is not None and self.target_price <= self.entry_price:
             raise ValueError("plan target_price must exceed entry_price")
         if self.trailing_stop_price is not None and self.trailing_stop_price <= 0:

@@ -1129,23 +1129,23 @@ class PaperCycleRunner:
                     None,
                 )
 
-            # A plan opened intraday must only react to bars that completed
-            # after the entry. Earlier bars of the same session are not part of
-            # the holding period: their lows/highs would trigger a stop, target
-            # or trailing ratchet at prices the position never traded through.
-            held_bars = tuple(bar for bar in bars if bar.timestamp > stored.opened_at)
-            if held_bars:
-                ratcheted = ratchet_position_plan(stored, bars=held_bars)
-                if ratcheted != stored:
-                    if hasattr(self._trading, "update_v2_position_plan_tracking"):
-                        assert ratcheted.high_water_mark is not None
-                        self._trading.update_v2_position_plan_tracking(
-                            symbol,
-                            high_water_mark=ratcheted.high_water_mark,
-                            trailing_stop_price=ratcheted.trailing_stop_price,
-                        )
-                    stored = ratcheted
-                    armed = _armed_v2_plan(stored)
+            # A plan reacts to each completed bar once, in time order. Bars
+            # before the entry are not part of the holding period, and bars
+            # already evaluated must not be re-checked against a stop that a
+            # later high has since ratcheted up: both would trigger an exit at
+            # a price the position never traded through.
+            held_bars = tuple(
+                sorted(
+                    (bar for bar in bars if bar.timestamp > stored.opened_at),
+                    key=lambda bar: bar.timestamp,
+                )
+            )
+            evaluated_through = stored.exit_evaluated_through
+            new_bars = tuple(
+                bar
+                for bar in held_bars
+                if evaluated_through is None or bar.timestamp > evaluated_through
+            )
 
             latest_daily = self._v2_strategy.latest_completed_daily_bar(
                 symbol, now=now
@@ -1203,28 +1203,43 @@ class PaperCycleRunner:
                         None,
                     )
 
-            effective_stop = stored.effective_stop_price
-            stop_reason = (
-                "trailing-stop"
-                if (
-                    stored.trailing_stop_price is not None
-                    and stored.trailing_stop_price >= stored.entry_price
-                )
-                else "hard-stop"
-            )
             triggered_bar: Candle | None = None
             trigger_reason: str | None = None
-            for bar in held_bars:
-                if stop_touched(bar_low=bar.low_price, stop_price=effective_stop):
+            walked = stored
+            for bar in new_bars:
+                if stop_touched(
+                    bar_low=bar.low_price, stop_price=walked.effective_stop_price
+                ):
                     triggered_bar = bar
-                    trigger_reason = stop_reason
+                    trigger_reason = (
+                        "trailing-stop"
+                        if (
+                            walked.trailing_stop_price is not None
+                            and walked.trailing_stop_price >= walked.entry_price
+                        )
+                        else "hard-stop"
+                    )
                     break
-                if stored.target_price is not None and target_touched(
-                    bar_high=bar.high_price, target_price=stored.target_price
+                if walked.target_price is not None and target_touched(
+                    bar_high=bar.high_price, target_price=walked.target_price
                 ):
                     triggered_bar = bar
                     trigger_reason = "take-profit"
                     break
+                # This bar's high only protects the bars that follow it.
+                walked = ratchet_position_plan(walked, bars=(bar,))
+            if (
+                triggered_bar is None
+                and new_bars
+                and hasattr(self._trading, "update_v2_position_plan_tracking")
+            ):
+                assert walked.high_water_mark is not None
+                self._trading.update_v2_position_plan_tracking(
+                    symbol,
+                    high_water_mark=walked.high_water_mark,
+                    trailing_stop_price=walked.trailing_stop_price,
+                    evaluated_through=new_bars[-1].timestamp,
+                )
             if triggered_bar is None or trigger_reason is None:
                 return None, None, None
             exit_bar = next(

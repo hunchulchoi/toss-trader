@@ -320,6 +320,27 @@ class V3SmartExitAndDynamicHeatTest(unittest.TestCase):
         self.assertEqual(loaded.atr14, Decimal(300))
         self.assertEqual(loaded.max_hold_sessions, 20)
         self.assertEqual(loaded.current_open_heat, Decimal(0))
+        self.assertIsNone(loaded.exit_evaluated_through)
+
+        evaluated = datetime(2026, 11, 2, 10, 5, tzinfo=SEOUL)
+        ledger.update_v2_position_plan_tracking(
+            "005930",
+            high_water_mark=Decimal(10800),
+            trailing_stop_price=Decimal(10400),
+            evaluated_through=evaluated,
+        )
+        # A tracking update without a watermark keeps the stored one.
+        ledger.update_v2_position_plan_tracking(
+            "005930",
+            high_water_mark=Decimal(10900),
+            trailing_stop_price=Decimal(10400),
+        )
+        watermarked = ledger.v2_position_plan("005930")
+        assert watermarked is not None
+        self.assertEqual(watermarked.exit_evaluated_through, evaluated)
+        self.assertEqual(
+            ledger.v2_position_plans()["005930"].exit_evaluated_through, evaluated
+        )
 
         # Dynamic MA50 invalidates pullback when rising MA50 is breached
         from toss_trader.v2_engine import ArmedTradePlan

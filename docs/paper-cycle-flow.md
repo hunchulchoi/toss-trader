@@ -168,6 +168,8 @@ BUY 직전에 `paper_v2_position_plans`를 먼저 저장한다. RiskManager·Her
 3. 1분봉 저가가 stop에 닿으면 즉시 같은 봉에서 체결하지 않고 다음 완결
    1분봉 시가로 hard-stop SELL 후보를 만든다. stop·target·trailing 판정은
    진입(`opened_at`) 이후에 완결된 봉만 쓴다. 진입 전 당일 봉은 보지 않는다.
+   각 봉은 시간순으로 한 번만 판정하고(`exit_evaluated_through`), 그 봉의
+   고가로 올라간 trailing stop은 다음 봉부터 적용한다.
 4. SELL fill 후 v2 plan을 제거한다.
 
 plan 없는 legacy 포지션이 하나라도 있으면 신규 v2 BUY를 fail-closed한다. 해당

@@ -17,6 +17,13 @@ Status: accepted 2026-12-22
   order, cash, and single-lot limits and reports `min-trade-risk` with
   `below-one-lot`. Leftover heat or cash no longer buys one-share positions
   that use a daily BUY and one of ten position slots.
+- Each completed 1m bar is judged once, in time order.
+  `paper_v2_position_plans.exit_evaluated_through` stores the last judged bar;
+  a cycle walks only later bars, checks stop and target against the stop in
+  force before that bar, and only then lets the bar's high ratchet the
+  trailing stop. A stop lifted by a later high is never applied to an earlier
+  low of the same session. This relies on ADR-012: a bar stamped `T` is
+  complete at `T`.
 - A single high-priced lot that carries a real risk unit is still allowed.
   Research and shadow policies keep the floor at `0`.
 - `TRADING_ENABLED=false` (paper-only) is unchanged.

@@ -116,11 +116,13 @@ class PaperTradingService:
         *,
         high_water_mark: Decimal,
         trailing_stop_price: Decimal | None,
+        evaluated_through: datetime | None = None,
     ) -> None:
         self._ledger.update_v2_position_plan_tracking(
             symbol,
             high_water_mark=high_water_mark,
             trailing_stop_price=trailing_stop_price,
+            evaluated_through=evaluated_through,
         )
 
     def mark_v2_exit_pending(
