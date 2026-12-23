@@ -282,7 +282,7 @@ services:
       context: ./automation/hermes-analysis
       args:
         HERMES_BASE_IMAGE: ${HERMES_BASE_IMAGE:-hermes-agent-honcho:local}
-    image: runtime-security/toss-trader-hermes-analysis-1:20261203
+    image: runtime-security/toss-trader-hermes-analysis-1:20261221
     pull_policy: never
     command: ["/opt/hermes-analysis/start.sh"]
     restart: unless-stopped
