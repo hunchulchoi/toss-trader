@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -13,6 +15,51 @@ from .paper import _position_accountings
 
 SEOUL = ZoneInfo("Asia/Seoul")
 PORTFOLIOS = ("rule", "hermes")
+PRICE_TREND_POINTS = 63
+
+_NAMES_SQL = """
+    SELECT symbol, display_name
+    FROM market_symbols
+    ORDER BY symbol
+"""
+_TRENDS_SQL = """
+    SELECT symbol, timestamp, close_price
+    FROM (
+        SELECT symbol, timestamp, close_price,
+               ROW_NUMBER() OVER (
+                   PARTITION BY symbol
+                   ORDER BY timestamp DESC
+               ) AS recency
+        FROM market_candles
+        WHERE interval = '1d' AND symbol = ANY(%s)
+    ) AS ranked
+    WHERE recency <= 200
+    ORDER BY symbol, timestamp
+"""
+_HERMES_LOGS_SQL = """
+    SELECT run_id, run_type, status, stage, started_at,
+           finished_at, prompt_tokens, completion_tokens,
+           total_tokens, error, details
+    FROM automation_run_logs
+    WHERE run_type IN (
+        'hermes_trade', 'market_scan', 'daily',
+        'hourly_market_watch'
+    )
+    ORDER BY finished_at DESC, run_id DESC
+    LIMIT 200
+"""
+# Only the briefing kind is read from the panel context, which is large.
+_PANELS_SQL = """
+    SELECT p.panel_id, p.status, p.created_at, p.finished_at,
+           jsonb_build_object('briefing', p.context->'briefing'), p.error,
+           o.stage, o.role, o.provider, o.model, o.content,
+           o.started_at, o.finished_at,
+           o.prompt_tokens, o.completion_tokens, o.total_tokens
+    FROM daily_analysis_panels p
+    LEFT JOIN daily_analysis_opinions o ON p.panel_id = o.panel_id
+    ORDER BY p.created_at DESC, o.finished_at DESC
+    LIMIT 300
+"""
 
 
 class PostgresPaperTimelineStore:
@@ -42,7 +89,8 @@ class PostgresPaperTimelineStore:
         self._parameters = {name: connection_parameters[name] for name in required}
         self._initial_cash = initial_cash
 
-    def payload(self) -> dict[str, Any]:
+    @contextmanager
+    def _cursor(self) -> Iterator[Any]:
         try:
             connection = self._connect(
                 **self._parameters,
@@ -56,199 +104,299 @@ class PostgresPaperTimelineStore:
             )
             try:
                 with connection.cursor() as cursor:
-                    cursor.execute(
-                        """
-                        SELECT portfolio_id, initial_cash
-                        FROM paper_portfolios
-                        WHERE portfolio_id IN ('rule', 'hermes')
-                        """
-                    )
-                    initial_rows = cursor.fetchall()
-                    cursor.execute(
-                        """
-                        SELECT portfolio_id, signal_id, symbol, side, quantity, price,
-                               notional, commission, tax, reason, executed_at
-                        FROM paper_fills
-                        WHERE portfolio_id IN ('rule', 'hermes')
-                        ORDER BY executed_at, fill_sequence
-                        """
-                    )
-                    fill_rows = cursor.fetchall()
-                    cursor.execute(
-                        """
-                        SELECT portfolio_id, signal_id, symbol, side,
-                               signal_reason, approved, violations, evaluated_at
-                        FROM paper_risk_decisions
-                        WHERE portfolio_id IN ('rule', 'hermes')
-                        ORDER BY evaluated_at DESC, decision_id DESC
-                        """
-                    )
-                    risk_rows = cursor.fetchall()
-                    cursor.execute(
-                        """
-                        SELECT status, error, details, finished_at
-                        FROM automation_run_logs
-                        WHERE run_type = 'hermes_trade'
-                          AND details->>'portfolioId' = 'hermes'
-                        ORDER BY finished_at DESC, run_id DESC
-                        """
-                    )
-                    advice_rows = cursor.fetchall()
-                    symbols = sorted({str(row[2]) for row in fill_rows})
-                    mark_rows: Sequence[Sequence[Any]] = ()
-                    if symbols:
-                        first_fill_start = (
-                            min(_datetime(row[10]) for row in fill_rows)
-                            .astimezone(SEOUL)
-                            .replace(hour=0, minute=0, second=0, microsecond=0)
-                        )
-                        prior_daily_start = first_fill_start - timedelta(days=30)
-                        cursor.execute(
-                            """
-                            SELECT c.symbol, s.display_name, c.close_price,
-                                   c.currency, c.timestamp
-                            FROM market_candles AS c
-                            LEFT JOIN market_symbols AS s ON s.symbol = c.symbol
-                            WHERE c.symbol = ANY(%s)
-                              AND (
-                                  (c.interval = '1m' AND c.timestamp >= %s)
-                                  OR (c.interval = '1d' AND c.timestamp >= %s)
-                              )
-                            ORDER BY c.timestamp, c.symbol,
-                                     CASE c.interval WHEN '1m' THEN 1 ELSE 0 END
-                            """,
-                            (symbols, first_fill_start, prior_daily_start),
-                        )
-                        mark_rows = cursor.fetchall()
-                        cursor.execute(
-                            """
-                            SELECT symbol, open_price, high_price, low_price,
-                                   close_price, volume, currency, timestamp
-                            FROM market_candles
-                            WHERE symbol = ANY(%s) AND interval = '1m'
-                              AND timestamp >= %s
-                            ORDER BY timestamp, symbol
-                            """,
-                            (symbols, first_fill_start),
-                        )
-                        minute_rows = cursor.fetchall()
-                    else:
-                        minute_rows = ()
-                    cursor.execute(
-                        """
-                        SELECT symbol, display_name
-                        FROM market_symbols
-                        ORDER BY symbol
-                        """
-                    )
-                    name_rows = cursor.fetchall()
-                    cursor.execute(
-                        """
-                        SELECT portfolio_id, status, interval, started_at,
-                               error_message, run_id, finished_at, symbol_count,
-                               signal_count, fill_count, failed_count,
-                               consecutive_api_errors, daily_return_rate,
-                               cycle_insight
-                        FROM paper_cycle_runs
-                        WHERE portfolio_id IN ('rule', 'hermes')
-                        ORDER BY started_at
-                        """
-                    )
-                    cycle_rows = cursor.fetchall()
-                    universe_symbols = _cycle_symbols(cycle_rows)
-                    if universe_symbols:
-                        cursor.execute(
-                            """
-                            SELECT symbol, timestamp, close_price
-                            FROM (
-                                SELECT symbol, timestamp, close_price,
-                                       ROW_NUMBER() OVER (
-                                           PARTITION BY symbol
-                                           ORDER BY timestamp DESC
-                                       ) AS recency
-                                FROM market_candles
-                                WHERE interval = '1d' AND symbol = ANY(%s)
-                            ) AS ranked
-                            WHERE recency <= 200
-                            ORDER BY symbol, timestamp
-                            """,
-                            (universe_symbols,),
-                        )
-                        trend_rows = cursor.fetchall()
-                    else:
-                        trend_rows = ()
-                    cursor.execute(
-                        """
-                        SELECT run_id, run_type, status, stage, started_at,
-                               finished_at, prompt_tokens, completion_tokens,
-                               total_tokens, error, details
-                        FROM automation_run_logs
-                        WHERE run_type IN (
-                            'hermes_trade', 'market_scan', 'daily',
-                            'hourly_market_watch'
-                        )
-                        ORDER BY finished_at DESC, run_id DESC
-                        LIMIT 200
-                        """
-                    )
-                    hermes_log_rows = cursor.fetchall()
-                    cursor.execute(
-                        """
-                        SELECT run_id, run_type, status, stage, started_at,
-                               finished_at, prompt_tokens, completion_tokens,
-                               total_tokens, error, details
-                        FROM automation_run_logs
-                        WHERE run_type IN (
-                            'momentum-shadow', 'momentum-shadow-advice'
-                        )
-                        ORDER BY finished_at DESC, run_id DESC
-                        LIMIT 200
-                        """
-                    )
-                    momentum_log_rows = cursor.fetchall()
-                    pair_symbols, day_starts, day_ends = _momentum_log_pairs(
-                        momentum_log_rows
-                    )
-                    if pair_symbols:
-                        cursor.execute(
-                            """
-                            SELECT c.symbol, c.open_price, c.high_price, c.low_price,
-                                   c.close_price, c.volume, c.currency, c.timestamp
-                            FROM (
-                                SELECT unnest(%s::text[]) AS symbol,
-                                       unnest(%s::timestamptz[]) AS day_start,
-                                       unnest(%s::timestamptz[]) AS day_end
-                            ) AS scope
-                            JOIN market_candles AS c
-                              ON c.symbol = scope.symbol
-                             AND c.interval = '1m'
-                             AND c.timestamp >= scope.day_start
-                             AND c.timestamp < scope.day_end
-                            ORDER BY c.timestamp, c.symbol
-                            """,
-                            (pair_symbols, day_starts, day_ends),
-                        )
-                        momentum_minute_rows = cursor.fetchall()
-                    else:
-                        momentum_minute_rows = ()
-                    cursor.execute(
-                        """
-                        SELECT p.panel_id, p.status, p.created_at, p.finished_at,
-                               p.context, p.error,
-                               o.stage, o.role, o.provider, o.model, o.content,
-                               o.started_at, o.finished_at,
-                               o.prompt_tokens, o.completion_tokens, o.total_tokens
-                        FROM daily_analysis_panels p
-                        LEFT JOIN daily_analysis_opinions o ON p.panel_id = o.panel_id
-                        ORDER BY p.created_at DESC, o.finished_at DESC
-                        LIMIT 300
-                        """
-                    )
-                    panel_rows = cursor.fetchall()
+                    yield cursor
             finally:
                 connection.close()
         except self._database_error as error:
             raise RuntimeError("PostgreSQL paper timeline query failed") from error
+
+    def payload(
+        self, view: str | None = None, trading_date: date | None = None
+    ) -> dict[str, Any]:
+        """Return the full payload, or only what one screen needs.
+
+        The full payload holds every minute bar and every cycle's symbol states,
+        so it grows daily; the web pages ask for a view instead.
+        """
+        if view is None:
+            return self._ledger_payload(full=True)
+        if view == "ledger":
+            payload = self._ledger_payload(full=False)
+            for section in ("cycleTimeline", "hermesConversations", "momentumShadow"):
+                del payload[section]
+            return payload
+        if view == "hermes":
+            return self._hermes_payload()
+        day = trading_date or datetime.now(SEOUL).date()
+        if view == "minute":
+            return self._minute_payload(day)
+        if view == "hunter":
+            return self._hunter_payload(day)
+        if view == "cycles":
+            return self._cycles_payload(day)
+        raise ValueError(f"unknown timeline view: {view}")
+
+    def _hermes_payload(self) -> dict[str, Any]:
+        with self._cursor() as cursor:
+            names = _names(_select(cursor, _NAMES_SQL))
+            log_rows = _select(cursor, _HERMES_LOGS_SQL)
+            panel_rows = _select(cursor, _PANELS_SQL)
+        return {
+            "meta": _view_meta(),
+            "hermesConversations": _hermes_conversations(
+                log_rows, names, panel_rows=panel_rows
+            ),
+        }
+
+    def _minute_payload(self, day: date) -> dict[str, Any]:
+        with self._cursor() as cursor:
+            minute_rows = _select(
+                cursor,
+                """
+                SELECT symbol, open_price, high_price, low_price,
+                       close_price, volume, currency, timestamp
+                FROM market_candles
+                WHERE symbol = ANY(ARRAY(
+                          SELECT DISTINCT symbol FROM paper_fills
+                          WHERE portfolio_id IN ('rule', 'hermes')
+                      ))
+                  AND interval = '1m'
+                  AND timestamp >= %s AND timestamp < %s
+                ORDER BY timestamp, symbol
+                """,
+                _day_bounds(day),
+            )
+        series = _intraday_payload(minute_rows=minute_rows, fills=(), names={})[
+            "series"
+        ]
+        return {"meta": _view_meta(), "intraday": {"series": series}}
+
+    def _hunter_payload(self, day: date) -> dict[str, Any]:
+        with self._cursor() as cursor:
+            names = _names(_select(cursor, _NAMES_SQL))
+            log_rows = _select(
+                cursor,
+                """
+                SELECT run_id, run_type, status, stage, started_at,
+                       finished_at, prompt_tokens, completion_tokens,
+                       total_tokens, error, details
+                FROM automation_run_logs
+                WHERE run_type IN ('momentum-shadow', 'momentum-shadow-advice')
+                  AND details->>'sessionDate' = %s
+                ORDER BY finished_at DESC, run_id DESC
+                """,
+                (day.isoformat(),),
+            )
+            symbols, _, _ = _momentum_log_pairs(log_rows)
+            minute_rows: Sequence[Sequence[Any]] = ()
+            if symbols:
+                minute_rows = _select(
+                    cursor,
+                    """
+                    SELECT symbol, open_price, high_price, low_price,
+                           close_price, volume, currency, timestamp
+                    FROM market_candles
+                    WHERE symbol = ANY(%s) AND interval = '1m'
+                      AND timestamp >= %s AND timestamp < %s
+                    ORDER BY timestamp, symbol
+                    """,
+                    (symbols, *_day_bounds(day)),
+                )
+        return {
+            "meta": _view_meta(),
+            "momentumShadow": _momentum_shadow_timeline(
+                log_rows=log_rows, minute_rows=minute_rows, names=names
+            ),
+        }
+
+    def _cycles_payload(self, day: date) -> dict[str, Any]:
+        with self._cursor() as cursor:
+            names = _names(_select(cursor, _NAMES_SQL))
+            date_rows = _select(
+                cursor,
+                """
+                SELECT DISTINCT (started_at AT TIME ZONE 'Asia/Seoul')::date
+                FROM paper_cycle_runs
+                WHERE portfolio_id IN ('rule', 'hermes')
+                """,
+            )
+            cycle_rows = _select(
+                cursor,
+                """
+                SELECT portfolio_id, status, interval, started_at,
+                       error_message, run_id, finished_at, symbol_count,
+                       signal_count, fill_count, failed_count,
+                       consecutive_api_errors, daily_return_rate,
+                       cycle_insight
+                FROM paper_cycle_runs
+                WHERE portfolio_id IN ('rule', 'hermes')
+                  AND started_at >= %s AND started_at < %s
+                ORDER BY started_at
+                """,
+                _day_bounds(day),
+            )
+            symbols = _cycle_symbols(cycle_rows)
+            trend_rows = _select(cursor, _TRENDS_SQL, (symbols,)) if symbols else ()
+        timeline = _cycle_timeline(
+            cycle_rows=cycle_rows, names=names, trend_rows=trend_rows
+        )
+        timeline["dates"] = sorted(row[0].isoformat() for row in date_rows)
+        return {"meta": _view_meta(), "cycleTimeline": timeline}
+
+    def _ledger_payload(self, *, full: bool) -> dict[str, Any]:
+        mark_rows: Sequence[Sequence[Any]] = ()
+        minute_rows: Sequence[Sequence[Any]] = ()
+        trend_rows: Sequence[Sequence[Any]] = ()
+        hermes_log_rows: Sequence[Sequence[Any]] = ()
+        momentum_log_rows: Sequence[Sequence[Any]] = ()
+        momentum_minute_rows: Sequence[Sequence[Any]] = ()
+        panel_rows: Sequence[Sequence[Any]] = ()
+        with self._cursor() as cursor:
+            initial_rows = _select(
+                cursor,
+                """
+                SELECT portfolio_id, initial_cash
+                FROM paper_portfolios
+                WHERE portfolio_id IN ('rule', 'hermes')
+                """,
+            )
+            fill_rows = _select(
+                cursor,
+                """
+                SELECT portfolio_id, signal_id, symbol, side, quantity, price,
+                       notional, commission, tax, reason, executed_at
+                FROM paper_fills
+                WHERE portfolio_id IN ('rule', 'hermes')
+                ORDER BY executed_at, fill_sequence
+                """,
+            )
+            risk_rows = _select(
+                cursor,
+                """
+                SELECT portfolio_id, signal_id, symbol, side,
+                       signal_reason, approved, violations, evaluated_at
+                FROM paper_risk_decisions
+                WHERE portfolio_id IN ('rule', 'hermes')
+                ORDER BY evaluated_at DESC, decision_id DESC
+                """,
+            )
+            advice_rows = _select(
+                cursor,
+                """
+                SELECT status, error, details, finished_at
+                FROM automation_run_logs
+                WHERE run_type = 'hermes_trade'
+                  AND details->>'portfolioId' = 'hermes'
+                ORDER BY finished_at DESC, run_id DESC
+                """,
+            )
+            symbols = sorted({str(row[2]) for row in fill_rows})
+            if symbols:
+                first_fill_start = (
+                    min(_datetime(row[10]) for row in fill_rows)
+                    .astimezone(SEOUL)
+                    .replace(hour=0, minute=0, second=0, microsecond=0)
+                )
+                prior_daily_start = first_fill_start - timedelta(days=30)
+                # A day needs its last mark and the PRICE_TREND_POINTS before
+                # it, so earlier bars of that day are never read.
+                mark_rows = _select(
+                    cursor,
+                    """
+                    SELECT c.symbol, s.display_name, c.close_price,
+                           c.currency, c.timestamp
+                    FROM (
+                        SELECT symbol, close_price, currency, timestamp, interval,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY symbol,
+                                       (timestamp AT TIME ZONE 'Asia/Seoul')::date
+                                   ORDER BY timestamp DESC,
+                                       CASE interval WHEN '1m' THEN 1 ELSE 0 END DESC
+                               ) AS recency
+                        FROM market_candles
+                        WHERE symbol = ANY(%s)
+                          AND (
+                              (interval = '1m' AND timestamp >= %s)
+                              OR (interval = '1d' AND timestamp >= %s)
+                          )
+                    ) AS c
+                    LEFT JOIN market_symbols AS s ON s.symbol = c.symbol
+                    WHERE c.recency <= %s
+                    ORDER BY c.timestamp, c.symbol,
+                             CASE c.interval WHEN '1m' THEN 1 ELSE 0 END
+                    """,
+                    (symbols, first_fill_start, prior_daily_start, PRICE_TREND_POINTS),
+                )
+                if full:
+                    minute_rows = _select(
+                        cursor,
+                        """
+                        SELECT symbol, open_price, high_price, low_price,
+                               close_price, volume, currency, timestamp
+                        FROM market_candles
+                        WHERE symbol = ANY(%s) AND interval = '1m'
+                          AND timestamp >= %s
+                        ORDER BY timestamp, symbol
+                        """,
+                        (symbols, first_fill_start),
+                    )
+            name_rows = _select(cursor, _NAMES_SQL)
+            cycle_rows = _select(
+                cursor,
+                f"""
+                SELECT portfolio_id, status, interval, started_at,
+                       error_message, run_id, finished_at, symbol_count,
+                       signal_count, fill_count, failed_count,
+                       consecutive_api_errors, daily_return_rate
+                       {", cycle_insight" if full else ""}
+                FROM paper_cycle_runs
+                WHERE portfolio_id IN ('rule', 'hermes')
+                ORDER BY started_at
+                """,
+            )
+            if full:
+                universe_symbols = _cycle_symbols(cycle_rows)
+                if universe_symbols:
+                    trend_rows = _select(cursor, _TRENDS_SQL, (universe_symbols,))
+                hermes_log_rows = _select(cursor, _HERMES_LOGS_SQL)
+                momentum_log_rows = _select(
+                    cursor,
+                    """
+                    SELECT run_id, run_type, status, stage, started_at,
+                           finished_at, prompt_tokens, completion_tokens,
+                           total_tokens, error, details
+                    FROM automation_run_logs
+                    WHERE run_type IN (
+                        'momentum-shadow', 'momentum-shadow-advice'
+                    )
+                    ORDER BY finished_at DESC, run_id DESC
+                    LIMIT 200
+                    """,
+                )
+                pair_symbols, day_starts, day_ends = _momentum_log_pairs(
+                    momentum_log_rows
+                )
+                if pair_symbols:
+                    momentum_minute_rows = _select(
+                        cursor,
+                        """
+                        SELECT c.symbol, c.open_price, c.high_price, c.low_price,
+                               c.close_price, c.volume, c.currency, c.timestamp
+                        FROM (
+                            SELECT unnest(%s::text[]) AS symbol,
+                                   unnest(%s::timestamptz[]) AS day_start,
+                                   unnest(%s::timestamptz[]) AS day_end
+                        ) AS scope
+                        JOIN market_candles AS c
+                          ON c.symbol = scope.symbol
+                         AND c.interval = '1m'
+                         AND c.timestamp >= scope.day_start
+                         AND c.timestamp < scope.day_end
+                        ORDER BY c.timestamp, c.symbol
+                        """,
+                        (pair_symbols, day_starts, day_ends),
+                    )
+                panel_rows = _select(cursor, _PANELS_SQL)
         return build_paper_timeline(
             initial_rows=initial_rows,
             fill_rows=fill_rows,
@@ -265,6 +413,30 @@ class PostgresPaperTimelineStore:
             panel_rows=panel_rows,
             default_initial_cash=self._initial_cash,
         )
+
+
+def _select(
+    cursor: Any, query: str, parameters: Sequence[Any] | None = None
+) -> Sequence[Sequence[Any]]:
+    cursor.execute(query, parameters)
+    return cursor.fetchall()
+
+
+def _names(rows: Sequence[Sequence[Any]]) -> dict[str, str]:
+    return {
+        str(symbol): str(display_name)
+        for symbol, display_name in rows
+        if display_name is not None
+    }
+
+
+def _day_bounds(day: date) -> tuple[datetime, datetime]:
+    start = datetime.combine(day, datetime.min.time(), tzinfo=SEOUL)
+    return start, start + timedelta(days=1)
+
+
+def _view_meta() -> dict[str, Any]:
+    return {"readOnly": True, "generatedAt": datetime.now(UTC).isoformat()}
 
 
 def build_paper_timeline(
@@ -719,7 +891,17 @@ def _portfolio_days(
     days = []
     cash = initial_cash
     mark_state: dict[str, dict[str, Any]] = dict(latest_marks)
+    mark_times = {
+        symbol: [point["markedAt"] for point in history]
+        for symbol, history in mark_history.items()
+    }
+    cycles_by_date: dict[date, list[Sequence[Any]]] = {}
+    for row in cycle_rows:
+        if str(row[0]) == portfolio_id:
+            cycle_date = _datetime(row[3]).astimezone(SEOUL).date()
+            cycles_by_date.setdefault(cycle_date, []).append(row)
     for trading_date in dates:
+        day_end = datetime.combine(trading_date, datetime.max.time(), SEOUL)
         mark_state.update(daily_marks.get(trading_date, {}))
         day_fills = [
             item
@@ -753,6 +935,7 @@ def _portfolio_days(
             if accounting.quantity == 0:
                 continue
             mark = mark_state.get(symbol)
+            trend_end = bisect_right(mark_times.get(symbol, []), day_end)
             price = Decimal(mark["price"]) if mark else Decimal(0)
             value = accounting.quantity * price
             unrealized = value - accounting.cost_basis
@@ -777,10 +960,10 @@ def _portfolio_days(
                             "at": point["markedAt"].isoformat(),
                             "price": str(point["price"]),
                         }
-                        for point in mark_history.get(symbol, ())
-                        if point["markedAt"]
-                        <= datetime.combine(trading_date, datetime.max.time(), SEOUL)
-                    ][-63:],
+                        for point in mark_history.get(symbol, ())[
+                            max(0, trend_end - PRICE_TREND_POINTS) : trend_end
+                        ]
+                    ],
                 }
             )
         realized_pnl = sum(
@@ -790,12 +973,7 @@ def _portfolio_days(
             (item.total_costs for item in accountings.values()), start=Decimal(0)
         )
         equity = cash + market_value
-        cycles = [
-            row
-            for row in cycle_rows
-            if str(row[0]) == portfolio_id
-            and _datetime(row[3]).astimezone(SEOUL).date() == trading_date
-        ]
+        cycles = cycles_by_date.get(trading_date, [])
         days.append(
             {
                 "date": trading_date.isoformat(),

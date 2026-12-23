@@ -8,7 +8,7 @@ from enum import Enum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 _ASSETS = {
     "/": ("timeline.html", "text/html; charset=utf-8"),
@@ -27,7 +27,9 @@ _ASSETS = {
     "/assets/hermes.js": ("hermes.js", "text/javascript; charset=utf-8"),
 }
 
-TimelinePayload = Mapping[str, Any] | Callable[[], Mapping[str, Any]]
+TIMELINE_VIEWS = frozenset({"ledger", "minute", "hunter", "cycles", "hermes"})
+
+TimelinePayload = Mapping[str, Any] | Callable[..., Mapping[str, Any]]
 
 
 def timeline_response(
@@ -37,11 +39,26 @@ def timeline_response(
 ) -> tuple[int, str, bytes]:
     if method not in {"GET", "HEAD"}:
         return 405, "application/json; charset=utf-8", b'{"error":"method not allowed"}'
-    normalized = urlsplit(path).path
+    parts = urlsplit(path)
+    normalized = parts.path
     if normalized == "/healthz":
         return 200, "application/json; charset=utf-8", b'{"status":"ok"}'
     if normalized == "/api/timeline":
-        resolved = payload() if callable(payload) else payload
+        query = parse_qs(parts.query)
+        view = query.get("view", [None])[0]
+        raw_date = query.get("date", [None])[0]
+        try:
+            trading_date = date.fromisoformat(raw_date) if raw_date else None
+        except ValueError:
+            return _bad_request("invalid date")
+        if view is not None and view not in TIMELINE_VIEWS:
+            return _bad_request("unknown view")
+        if not callable(payload):
+            resolved = payload
+        elif view is None:
+            resolved = payload()
+        else:
+            resolved = payload(view=view, trading_date=trading_date)
         body = json.dumps(
             resolved,
             ensure_ascii=False,
@@ -55,6 +72,11 @@ def timeline_response(
     filename, content_type = asset
     body = files("toss_trader.web").joinpath(filename).read_bytes()
     return 200, content_type, body
+
+
+def _bad_request(message: str) -> tuple[int, str, bytes]:
+    body = json.dumps({"error": message}).encode()
+    return 400, "application/json; charset=utf-8", body
 
 
 def create_timeline_server(

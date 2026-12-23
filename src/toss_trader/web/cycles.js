@@ -63,7 +63,7 @@ function translateReason(raw) {
 function seoulToday() { return dateFormatter.format(new Date()); }
 
 function availableDates() {
-  const dates = new Set(cycleTimeline().map((run) => tradingDate(run.startedAt)));
+  const dates = new Set(state.data?.cycleTimeline?.dates || cycleTimeline().map((run) => tradingDate(run.startedAt)));
   dates.add(seoulToday());
   return [...dates].sort().reverse();
 }
@@ -290,26 +290,36 @@ function render() {
   $("cycle-empty").hidden = groups.size !== 0;
 }
 
-async function load() {
+let latestRequest = 0;
+
+async function load({ showLoader = true } = {}) {
+  const request = ++latestRequest;
   $("refresh").disabled = true;
+  if (showLoader) $("loading-state").hidden = false;
   try {
-    const response = await fetch("/api/timeline", { cache: "no-store" });
+    const response = await fetch(`/api/timeline?view=cycles&date=${selectedDate()}`, { cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.data = await response.json();
+    const data = await response.json();
+    if (request !== latestRequest) return;
+    state.data = data;
     setFilters(); render();
     $("updated-at").textContent = `갱신 ${localTime(state.data.meta.generatedAt)}`;
     $("error-state").hidden = true;
   } catch (error) {
+    if (request !== latestRequest) return;
     console.error(error); $("error-state").hidden = false;
   } finally {
-    $("refresh").disabled = false;
+    if (request === latestRequest) {
+      $("refresh").disabled = false; $("loading-state").hidden = true;
+    }
   }
 }
 
-$("date-filter").addEventListener("change", (event) => { state.date = event.target.value; render(); });
+$("date-filter").addEventListener("change", (event) => { state.date = event.target.value; load(); });
 $("portfolio-filter").addEventListener("change", (event) => { state.portfolio = event.target.value; render(); });
 $("status-filter").addEventListener("change", (event) => { state.status = event.target.value; render(); });
-$("refresh").addEventListener("click", load);
-$("retry-load").addEventListener("click", load);
+$("refresh").addEventListener("click", () => load());
+$("retry-load").addEventListener("click", () => load());
 load();
-setInterval(load, 30000);
+// A background poll must not supersede a load the user is waiting for.
+setInterval(() => { if (!$("refresh").disabled) load({ showLoader: false }); }, 30000);

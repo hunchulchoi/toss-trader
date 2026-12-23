@@ -1229,7 +1229,7 @@ def _serve_paper_timeline(settings: Settings, args: argparse.Namespace) -> int:
         parameters,
         initial_cash=settings.paper_initial_cash,
     )
-    payload = store.payload()
+    payload = store.payload(view="ledger")
     print(
         json.dumps(
             {

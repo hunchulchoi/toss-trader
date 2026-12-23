@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Rule / Hermes Paper Timeline</title>
-  <link rel="stylesheet" href="/assets/timeline.css">
-  <script src="/assets/timeline.js" defer></script>
+  <link rel="stylesheet" href="/assets/timeline.css?v=20261223">
+  <script src="/assets/timeline.js?v=20261223" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -67,6 +67,7 @@
             </div>
           </div>
           <div class="minute-legend"><span><i class="candle-up"></i>상승봉</span><span><i class="candle-down"></i>하락봉</span><span><i class="marker-rule"></i>Rule 체결</span><span><i class="marker-hermes"></i>Hermes 체결</span></div>
+          <p id="minute-loading" class="inline-loading" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span>1분봉을 불러오는 중</span></p>
           <div id="minute-chart" class="minute-chart" role="img" aria-label="수집된 1분봉과 체결 시점"></div>
           <p id="minute-empty" class="empty" hidden>선택한 날짜·종목의 저장된 1분봉이 없습니다.</p>
           <ol id="minute-executions" class="minute-executions"></ol>
@@ -139,6 +140,7 @@
           <div><p class="eyebrow">HUNTER SHADOW</p><h2>눌림 재돌파 가상 성과 · Hermes 의견</h2></div>
           <span id="hunter-count" class="quiet-pill">0건</span>
         </div>
+        <p id="hunter-loading" class="inline-loading" role="status" hidden><span class="loading-spinner" aria-hidden="true"></span><span>Hunter 성과를 불러오는 중</span></p>
         <div id="hunter-summary" class="hunter-summary"></div>
         <ol id="hunter-list" class="hunter-list"></ol>
         <p id="hunter-empty" class="empty">이 날짜에는 Hunter shadow 후보가 없습니다.</p>
@@ -171,6 +173,11 @@
       </section>
     </section>
   </main>
+
+  <div id="loading-state" class="loading-state" role="status" aria-live="polite">
+    <span class="loading-spinner" aria-hidden="true"></span>
+    <strong>장부를 불러오는 중</strong>
+  </div>
 
   <div id="error-state" class="error-state" hidden>
     <strong>타임라인을 불러오지 못했습니다.</strong>

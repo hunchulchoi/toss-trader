@@ -1,7 +1,7 @@
 import json
 import unittest
 from contextlib import redirect_stdout
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from io import StringIO
 from unittest.mock import patch
@@ -519,6 +519,58 @@ class TimelineWebTest(unittest.TestCase):
 
         self.assertEqual(json.loads(first[2]), {"sequence": 1})
         self.assertEqual(json.loads(second[2]), {"sequence": 2})
+
+    def test_api_passes_the_requested_view_and_rejects_bad_queries(self) -> None:
+        calls = []
+
+        def provider(**kwargs):
+            calls.append(kwargs)
+            return {}
+
+        ok = timeline_response(
+            "GET", "/api/timeline?view=minute&date=2026-12-22", provider
+        )
+        bad_view = timeline_response("GET", "/api/timeline?view=all", provider)
+        bad_date = timeline_response(
+            "GET", "/api/timeline?view=minute&date=today", provider
+        )
+
+        self.assertEqual(ok[0], 200)
+        self.assertEqual(bad_view[0], 400)
+        self.assertEqual(bad_date[0], 400)
+        self.assertEqual(
+            calls, [{"view": "minute", "trading_date": date(2026, 12, 22)}]
+        )
+
+    def test_views_read_only_what_their_screen_shows(self) -> None:
+        expected = {
+            "ledger": "portfolios",
+            "minute": "intraday",
+            "hunter": "momentumShadow",
+            "cycles": "cycleTimeline",
+            "hermes": "hermesConversations",
+        }
+        for view, section in expected.items():
+            with self.subTest(view=view):
+                cursor = _Cursor()
+                store = PostgresPaperTimelineStore(
+                    {
+                        "host": "db",
+                        "port": 5431,
+                        "user": "reader",
+                        "password": "secret",
+                        "dbname": "toss_trader",
+                    },
+                    initial_cash=Decimal(1000000),
+                    connect=lambda cursor=cursor, **_kwargs: _Connection(cursor),
+                )
+                payload = store.payload(view, date(2026, 12, 22))
+                self.assertIn(section, payload)
+                self.assertEqual(
+                    any("cycle_insight" in query for query in cursor.queries),
+                    view == "cycles",
+                )
+                self.assertEqual("hermesConversations" in payload, view == "hermes")
 
     def test_store_forces_postgres_read_only(self) -> None:
         cursor = _Cursor()

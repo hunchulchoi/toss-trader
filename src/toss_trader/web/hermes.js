@@ -92,10 +92,11 @@ function render() {
   $("hermes-empty").hidden = items.length > 0;
 }
 
-async function load() {
+async function load({ showLoader = true } = {}) {
   $("error-state").hidden = true;
+  if (showLoader) $("loading-state").hidden = false;
   try {
-    const response = await fetch("/api/timeline", { cache: "no-store" });
+    const response = await fetch("/api/timeline?view=hermes", { cache: "no-store" });
     if (!response.ok) throw new Error(String(response.status));
     state.data = await response.json();
     fillDates();
@@ -104,6 +105,8 @@ async function load() {
   } catch (error) {
     console.error(error);
     $("error-state").hidden = false;
+  } finally {
+    if (showLoader) $("loading-state").hidden = true;
   }
 }
 
@@ -111,8 +114,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("date-filter").addEventListener("change", (event) => { state.date = event.target.value; render(); });
   $("kind-filter").addEventListener("change", (event) => { state.kind = event.target.value; render(); });
   $("status-filter").addEventListener("change", (event) => { state.status = event.target.value; render(); });
-  $("refresh").addEventListener("click", load);
-  $("retry-load").addEventListener("click", load);
+  $("refresh").addEventListener("click", () => load());
+  $("retry-load").addEventListener("click", () => load());
   load();
-  setInterval(load, 30_000);
+  setInterval(() => load({ showLoader: false }), 30_000);
 });

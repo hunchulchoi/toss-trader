@@ -104,6 +104,40 @@ test('Hermes 판단 rationale을 조회한다', async ({ page }) => {
   const response = await page.goto('/hermes');
   expect(response.status()).toBe(200);
   await expect(page.getByTestId('hermes-log')).toBeVisible();
+  await page.locator('#date-filter').selectOption('2026-08-13');
   await expect(page.locator('.hermes-kind')).toContainText('종목 판단');
   await expect(page.locator('.hermes-body')).toContainText('위험 한도 안입니다.');
+});
+
+for (const [path, view] of [['/', 'ledger'], ['/cycles', 'cycles'], ['/hermes', 'hermes']]) {
+  test(`${path} 는 데이터가 올 때까지 로더를 보여준다`, async ({ page }) => {
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route(`**/api/timeline?view=${view}*`, async (route) => { await held; await route.continue(); });
+    await page.goto(path);
+    await expect(page.locator('#loading-state')).toBeVisible();
+    release();
+    await expect(page.locator('#loading-state')).toBeHidden();
+    await expect(page.locator('#error-state')).toBeHidden();
+  });
+}
+
+test('장부 조회가 실패하면 로더를 닫고 오류를 보여준다', async ({ page }) => {
+  await page.route('**/api/timeline?view=ledger', (route) => route.fulfill({ status: 500, body: '{}' }));
+  await page.goto('/');
+  await expect(page.locator('#error-state')).toBeVisible();
+  await expect(page.locator('#loading-state')).toBeHidden();
+});
+
+test('1분봉은 1MIN 탭을 열 때 선택한 날짜만 조회한다', async ({ page }) => {
+  const requests = [];
+  page.on('request', (request) => { if (request.url().includes('view=minute')) requests.push(request.url()); });
+  await page.goto('/#2026-08-13');
+  await expect(page.locator('.date-item')).toHaveCount(2);
+  expect(requests).toHaveLength(0);
+  await page.getByRole('tab', { name: '1MIN' }).click();
+  await page.locator('#minute-symbol').selectOption('005930');
+  await expect(page.locator('#minute-chart rect')).toHaveCount(2);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toContain('date=2026-08-13');
 });

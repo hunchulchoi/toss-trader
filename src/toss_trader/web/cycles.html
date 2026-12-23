@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Paper Cycle Timeline</title>
-  <link rel="stylesheet" href="/assets/timeline.css">
-  <link rel="stylesheet" href="/assets/cycles.css">
-  <script src="/assets/cycles.js" defer></script>
+  <link rel="stylesheet" href="/assets/timeline.css?v=20261223">
+  <link rel="stylesheet" href="/assets/cycles.css?v=20261223">
+  <script src="/assets/cycles.js?v=20261223" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -56,6 +56,11 @@
       <p id="cycle-empty" class="empty" hidden>조건에 맞는 cycle이 없습니다.</p>
     </section>
   </main>
+
+  <div id="loading-state" class="loading-state" role="status" aria-live="polite">
+    <span class="loading-spinner" aria-hidden="true"></span>
+    <strong>Cycle 기록을 불러오는 중</strong>
+  </div>
 
   <div id="error-state" class="error-state" hidden>
     <strong>Cycle timeline을 불러오지 못했습니다.</strong>

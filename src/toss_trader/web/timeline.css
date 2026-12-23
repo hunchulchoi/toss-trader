@@ -221,6 +221,12 @@ td:first-child { color: var(--text); font-weight: 700; }
 .error-item { border-color: rgba(255,124,120,.24); }
 .error-item .decision-title { color: var(--red); }
 
+.loading-state { position: fixed; inset: 48px 0 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--bg); color: var(--muted); font: 500 12px var(--mono); }
+.loading-spinner { width: 28px; height: 28px; flex: none; border: 2px solid var(--line); border-top-color: var(--mint); border-radius: 50%; animation: loading-spin .8s linear infinite; }
+.inline-loading { display: flex; align-items: center; gap: 10px; margin: 12px 0; color: var(--muted); font-size: 12px; }
+.inline-loading .loading-spinner { width: 14px; height: 14px; }
+@keyframes loading-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .loading-spinner { animation-duration: 3s; } }
 .error-state { position: fixed; inset: 0; z-index: 50; display: grid; place-content: center; gap: 16px; background: var(--bg); text-align: center; }
 .error-state[hidden] { display: none; }
 .error-state button { border: 1px solid var(--mint); background: transparent; color: var(--mint); padding: 10px 16px; cursor: pointer; }

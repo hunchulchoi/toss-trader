@@ -248,7 +248,41 @@ function nearestCandleIndex(candles, executedAt) {
   return best;
 }
 
+// Minute bars and Hunter outcomes are heavy, so each day is fetched when shown.
+const dayViews = {
+  minute: {
+    days: new Map(),
+    merge: (data, date) => { state.data.intraday.series[date] = data.intraday.series[date] || {}; },
+    render: () => { if (state.view === "minute") renderMinute(); },
+  },
+  hunter: {
+    days: new Map(),
+    merge: (data, date) => {
+      const sessions = data.momentumShadow.sessions.filter((item) => item.sessionDate === date);
+      state.data.momentumShadow.sessions.push(...sessions);
+    },
+    render: () => renderHunter(),
+  },
+};
+
+function loadDay(view, date) {
+  const { days, merge, render } = dayViews[view];
+  if (days.has(date)) return days.get(date);
+  days.set(date, "loading");
+  fetchTimeline(`view=${view}&date=${date}`)
+    .then((data) => { merge(data, date); days.set(date, "ready"); })
+    .catch((error) => { console.error(error); days.set(date, "failed"); })
+    .finally(() => {
+      if (date === selectedDate()) render();
+      // Retry a failed day the next time it is shown.
+      if (days.get(date) === "failed") days.delete(date);
+    });
+  return "loading";
+}
+
 function renderMinute() {
+  const status = loadDay("minute", selectedDate());
+  $("minute-loading").hidden = status !== "loading";
   const symbol = state.minuteSymbol;
   const orderUrl = stockOrderUrl(symbol);
   const orderLink = $("minute-stock-link");
@@ -258,7 +292,8 @@ function renderMinute() {
   const candles = state.data.intraday.series[selectedDate()]?.[symbol] || [];
   const executions = state.data.intraday.executions[selectedDate()]?.[symbol] || [];
   const container = $("minute-chart"); container.replaceChildren();
-  $("minute-empty").hidden = candles.length !== 0;
+  $("minute-empty").hidden = candles.length !== 0 || status === "loading";
+  $("minute-empty").textContent = status === "failed" ? "1분봉을 불러오지 못했습니다. 날짜를 다시 선택하세요." : "선택한 날짜·종목의 저장된 1분봉이 없습니다.";
   const executionList = $("minute-executions"); executionList.replaceChildren();
   executions.forEach((execution) => {
     const item = document.createElement("li"); item.className = `minute-execution ${execution.portfolioId}`;
@@ -335,11 +370,14 @@ function renderDecisions() {
 }
 
 function renderHunter() {
+  const status = loadDay("hunter", selectedDate());
+  $("hunter-loading").hidden = status !== "loading";
   const session = (state.data.momentumShadow?.sessions || []).find((item) => item.sessionDate === selectedDate());
   const list = $("hunter-list"); list.replaceChildren();
   const candidates = session?.candidates || [];
-  $("hunter-count").textContent = `${candidates.length}건`;
-  $("hunter-empty").hidden = candidates.length !== 0;
+  $("hunter-count").textContent = status === "ready" ? `${candidates.length}건` : "—";
+  $("hunter-empty").hidden = candidates.length !== 0 || status === "loading";
+  $("hunter-empty").textContent = status === "failed" ? "Hunter 성과를 불러오지 못했습니다. 날짜를 다시 선택하세요." : "이 날짜에는 Hunter shadow 후보가 없습니다.";
   const summary = $("hunter-summary"); summary.replaceChildren();
   if (session) {
     const values = [
@@ -444,11 +482,17 @@ function selectDay(index) {
 }
 function selectView(view) { state.view = view; renderPage(); }
 
+async function fetchTimeline(query) {
+  const response = await fetch(`/api/timeline?${query}`, { cache: "no-store" });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
 async function boot() {
   try {
-    const response = await fetch("/api/timeline", { cache: "no-store" });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.data = await response.json();
+    state.data = await fetchTimeline("view=ledger");
+    state.data.intraday.series = {};
+    state.data.momentumShadow = { sessions: [] };
     if (!state.data.portfolios?.rule?.days?.length || !state.data.portfolios?.hermes?.days?.length) throw new Error("empty paper timeline");
     const requested = timeline().findIndex((day) => day.date === location.hash.slice(1));
     state.index = requested >= 0 ? requested : timeline().length - 1;
@@ -468,7 +512,9 @@ async function boot() {
     document.addEventListener("keydown", (event) => { if (event.key === "ArrowLeft") selectDay(state.index - 1); if (event.key === "ArrowRight") selectDay(state.index + 1); });
     renderPage();
   } catch (error) {
-    console.error(error); $("error-state").hidden = false; $("timeline-app").hidden = true;
+    console.error(error); $("error-state").hidden = false; document.querySelector("main").hidden = true;
+  } finally {
+    $("loading-state").hidden = true;
   }
 }
 

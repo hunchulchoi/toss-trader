@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>Hermes Conversations</title>
-  <link rel="stylesheet" href="/assets/timeline.css">
-  <link rel="stylesheet" href="/assets/cycles.css">
-  <link rel="stylesheet" href="/assets/hermes.css">
-  <script src="/assets/hermes.js" defer></script>
+  <link rel="stylesheet" href="/assets/timeline.css?v=20261223">
+  <link rel="stylesheet" href="/assets/cycles.css?v=20261223">
+  <link rel="stylesheet" href="/assets/hermes.css?v=20261223">
+  <script src="/assets/hermes.js?v=20261223" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -68,6 +68,11 @@
       <p id="hermes-empty" class="empty" hidden>조건에 맞는 Hermes 기록이 없습니다.</p>
     </section>
   </main>
+
+  <div id="loading-state" class="loading-state" role="status" aria-live="polite">
+    <span class="loading-spinner" aria-hidden="true"></span>
+    <strong>Hermes 기록을 불러오는 중</strong>
+  </div>
 
   <div id="error-state" class="error-state" hidden>
     <strong>Hermes 기록을 불러오지 못했습니다.</strong>
