@@ -1098,7 +1098,9 @@ class PaperCycleRunner:
         bars = tuple(
             bar
             for bar in self._v2_strategy.completed_one_minute_bars(symbol, now=now)
-            if session.market_open_at <= bar.timestamp <= now
+            # Bars carry their completion time: the one stamped at the open is
+            # the last pre-open minute, not a session price.
+            if session.market_open_at < bar.timestamp <= now
         )
         stored = self._trading.v2_position_plan(symbol)
         if stored is not None:

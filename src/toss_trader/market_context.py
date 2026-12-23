@@ -8,7 +8,9 @@ from typing import Any, Protocol
 from .calendar import MarketSession
 from .models import Candle
 
-SESSION_BAR_LIMIT = 400
+# The latest bars are read newest-first, so the limit must also cover the bars
+# after the close (after-hours runs to 20:00) or the opening bars fall off.
+SESSION_BAR_LIMIT = 800
 SYMBOL_CAP = 15
 
 
@@ -105,7 +107,13 @@ def _symbol_move(
         )
         if session_open < candle.timestamp <= session_end
     ]
-    daily = repository.latest_candles(symbol, "1d", limit=2)
+    # Today's daily bar may already be stored; it is not the previous close.
+    session_date = session_open.date()
+    daily = [
+        candle
+        for candle in repository.latest_candles(symbol, "1d", limit=3)
+        if candle.timestamp.astimezone(session_open.tzinfo).date() < session_date
+    ]
     if not bars:
         return {
             "symbol": symbol,

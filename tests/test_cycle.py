@@ -1491,6 +1491,51 @@ class PaperCycleRunnerTest(unittest.TestCase):
             stopped.items[0].fill.price, Decimal("10.1") * Decimal("0.9995")
         )
 
+    def test_v2_pending_exit_ignores_the_bar_stamped_at_the_open(self) -> None:
+        # 2026-12-23 011200: a pending exit filled at 09:00 from the zero-volume
+        # pre-open bar stamped 09:00 instead of the 09:01 opening bar.
+        market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
+        entry_at = market_open + timedelta(minutes=5)
+        session_bars = [
+            _minute_bar(
+                market_open + timedelta(minutes=1),
+                open_price="10",
+                low_price="9.5",
+            ),
+            _minute_bar(entry_at, open_price="10", low_price="9.5"),
+        ]
+        strategy = FakeV2CycleStrategy(_v2_candidate(), list(session_bars))
+        client = WatchlistCandleClient(
+            {"005930": [Decimal(10), Decimal(12), Decimal(13), Decimal(10)]}
+        )
+        runner = self._runner(client, v2_strategy=strategy)
+        first = runner.run(
+            symbols=("005930",), interval="1m", short_window=2, long_window=3,
+            quantity=Decimal(1), now=entry_at,
+        )
+        self.assertEqual(first.fill_count, 1)
+        self.paper_ledger.mark_v2_exit_pending(
+            "005930",
+            reason="dust-cleanup",
+            triggered_at=market_open - timedelta(hours=1),
+        )
+        strategy.bars = [
+            _minute_bar(market_open, open_price="9", low_price="9"),
+            *session_bars,
+        ]
+
+        sold = runner.run(
+            symbols=("005930",), interval="1m", short_window=2, long_window=3,
+            quantity=Decimal(1), now=market_open + timedelta(minutes=10),
+        )
+
+        self.assertEqual(sold.fill_count, 1)
+        assert sold.items[0].fill is not None
+        self.assertEqual(sold.items[0].fill.side, Side.SELL)
+        self.assertEqual(
+            sold.items[0].fill.price, Decimal(10) * Decimal("0.9995")
+        )
+
     def test_v2_held_plan_without_exit_is_v2_idle(self) -> None:
         market_open = datetime(2026, 8, 12, 0, 0, tzinfo=UTC)
         strategy = FakeV2CycleStrategy(

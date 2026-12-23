@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -131,6 +131,52 @@ class MarketContextTest(unittest.TestCase):
             payload["entryWindow"]["entryWindowCloseAt"],
             "2026-08-24T09:10:00+09:00",
         )
+
+    def test_prev_close_skips_todays_daily_bar_and_keeps_the_opening_bar(
+        self,
+    ) -> None:
+        # 2026-12-22 close panel: symbols whose daily bar for the day was
+        # already stored reported vsPrevClose 0.0000, and bars after the close
+        # pushed the 09:01 bar out of the read window.
+        session = MarketSession(
+            country="KR",
+            business_date=datetime(2026, 12, 22, tzinfo=SEOUL).date(),
+            is_business_day=True,
+            market_open_at=datetime(2026, 12, 22, 9, 0, tzinfo=SEOUL),
+            market_close_at=datetime(2026, 12, 22, 15, 30, tzinfo=SEOUL),
+        )
+        open_at = datetime(2026, 12, 22, 9, 0, tzinfo=SEOUL)
+        minutes = [
+            _candle("097800", "1m", open_at + timedelta(minutes=i), "2070")
+            for i in range(1, 402)
+        ]
+        repository = FakeCandles(
+            {
+                ("097800", "1m"): minutes,
+                ("097800", "1d"): [
+                    _candle(
+                        "097800", "1d", datetime(2026, 12, 21, tzinfo=SEOUL), "2340"
+                    ),
+                    _candle(
+                        "097800", "1d", datetime(2026, 12, 22, tzinfo=SEOUL), "2070"
+                    ),
+                ],
+            }
+        )
+
+        payload = build_market_context(
+            repository,
+            symbols=("097800",),
+            benchmark_symbols=(),
+            session=session,
+            now=datetime(2026, 12, 22, 15, 41, tzinfo=SEOUL),
+        )
+
+        stock = payload["symbols"][0]
+        self.assertEqual(stock["prevClose"], "2340")
+        self.assertEqual(stock["vsPrevClose"], "-0.1154")
+        self.assertEqual(stock["barCount"], 390)
+        self.assertEqual(stock["firstAt"], "2026-12-22T09:01:00+09:00")
 
     def test_closed_session_does_not_invent_prices(self) -> None:
         session = MarketSession(
